@@ -4,6 +4,11 @@ Naš dnevnik kafića: zajedno ocijenimo kavu, ambijent, uslugu i ostalo, označi
 (vani, unutra, uz more, parking, tiho), spremimo lokaciju, a rang lista kaže gdje je najbolje.
 Ti i ona vidite isto na oba mobitela, a promjene se pojave za par sekundi.
 
+Uz to: **lista želja** (kafići koje želite posjetiti, poredani 1, 2, 3…), **novčanik** (koliko je
+potrošeno danas, ovaj tjedan, mjesec i godinu), **profili** Žaja · Marijana · Zajednički
+(tko je bio na kavi), **karta Hrvatske po županijama** i **Uspomene** (pregled svakog mjeseca
+koji se može preuzeti kao PDF).
+
 **Sve je besplatno, bez kartice:**
 - **GitHub Pages:** aplikacija i adresa `tvojeime.github.io/kavica`
 - **Supabase Free:** baza, lozinka i sinkronizacija uživo
@@ -167,8 +172,14 @@ js/location.js          GPS, link, adresa, karta
 js/calendar.js          kalendar
 js/score.js             izračun ocjena
 js/ui.js                zvjezdice, obavijesti, dijalozi
+js/money.js             novčanik (zbrojevi po danu, tjednu, mjesecu, godini)
+js/counties.js          gradovi i županije (prijedlozi gradova, karta)
+js/hrmap.js             obrisi županija (Natural Earth, javno vlasništvo)
+js/memories.js          Uspomene: pregled mjeseca
+js/pdf.js               Uspomene -> PDF
+js/vendor/              jsPDF (izrada PDF-a, MIT licenca)
 icons/                  logo i ikone
-fonts/                  (neobavezno) naslovni font
+fonts/                  fontovi za PDF (+ neobavezno naslovni font)
 supabase/schema.sql     baza, sigurnost, sinkronizacija
 backup-repo/            ide u PRIVATNI repozitorij (kopije)
 ```

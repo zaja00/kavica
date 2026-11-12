@@ -36,11 +36,16 @@ export function placeStats(visits, categoryKeys) {
   const sorted = [...visits].sort((a, b) =>
     (b.visit_date + (b.created_at || '')).localeCompare(a.visit_date + (a.created_at || ''))
   );
+  // zadnji posjet s barem jednom ocjenom (za rang listu)
+  const rated = sorted.filter((v) => visitOverall(v, categoryKeys) != null);
   return {
     overall: mean(visits.map((v) => visitOverall(v, categoryKeys))),
     cats,
     visitCount: visits.length,
     lastVisit: sorted[0]?.visit_date || null,
+    lastScore: rated[0] ? visitOverall(rated[0], categoryKeys) : null,
+    lastScoreDate: rated[0]?.visit_date || null,
+    prevScore: rated[1] ? visitOverall(rated[1], categoryKeys) : null,
   };
 }
 

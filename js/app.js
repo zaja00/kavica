@@ -4,11 +4,15 @@
 //          uredi kafić, rang lista.
 // =====================================================================
 import { createDb, isDemo } from './db.js';
-import { APP_NAME, CATEGORIES, FEATURES } from './config.js';
-import { placeStats, visitOverall, fmt, tier } from './score.js';
+import { APP_NAME, CATEGORIES, FEATURES, PROFILES, JOINT } from './config.js';
+import { placeStats, visitOverall, fmt, tier, mean } from './score.js';
 import { esc, starsDisplay, starsInput, toast, debounce, askConfirm } from './ui.js';
 import { mapsLink, locationSummary, locationFieldHTML, bindLocationField, locationChanged } from './location.js';
 import { openCalendar, fmtLong, todayISO } from './calendar.js';
+import { COUNTIES, MAP_W, MAP_H } from './hrmap.js';
+import { countyOfPlace, countyName, suggestCities, canonicalCity, norm } from './counties.js';
+import { parseAmount, fmtEur, amountInputValue, moneyEntries, totals, lastMonths, byPlace, avgPerVisit } from './money.js';
+import { buildMonth, monthKeys, monthSummaries, monthLabel, isMonthKey } from './memories.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -20,10 +24,57 @@ const featureLabel = (key) => FEATURES.find((f) => f.key === key)?.label;
 /** samo značajke koje postoje u config.js, u njihovom redoslijedu */
 const featuresOf = (place) => FEATURE_KEYS.filter((k) => (place.tags || []).includes(k));
 
+// ---- profili ("tko je bio") ----
+const WHO_ALL = [...PROFILES, JOINT];
+const WHO_KEYS = WHO_ALL.map((w) => w.key);
+const whoOf = (row) => (WHO_KEYS.includes(row?.who) ? row.who : JOINT.key);
+const whoName = (key) => WHO_ALL.find((w) => w.key === key)?.name || JOINT.name;
+/** kratko ime za oznake: "Žaja", "Marijana", "Zajedno" */
+const whoShort = (key) => (key === JOINT.key ? 'Zajedno' : whoName(key));
+
+/** Slika profila: fotka ili početno slovo. */
+function avatar(key, cls = '') {
+  const p = PROFILES.find((x) => x.key === key);
+  if (!p) {
+    return `<span class="avatar-pair ${cls}">${PROFILES.map((x) => avatar(x.key, 'mini')).join('')}</span>`;
+  }
+  return p.photo
+    ? `<span class="avatar ${cls} has-photo"><img src="${esc(p.photo)}" alt=""></span>`
+    : `<span class="avatar ${cls} av-${esc(p.key)}" aria-hidden="true">${esc(p.name.charAt(0))}</span>`;
+}
+
+/** Izbor: Žaja · Zajedno · Marijana (zajedno u sredini). */
+function whoPicker(selected, id) {
+  const order = PROFILES.length === 2 ? [PROFILES[0], JOINT, PROFILES[1]] : [...PROFILES, JOINT];
+  return `<div class="who-picker" id="${id}" role="radiogroup" aria-label="Tko je bio">
+    ${order.map((w) => `
+      <button type="button" role="radio" data-who="${esc(w.key)}" aria-checked="${w.key === selected}" class="${w.key === selected ? 'on' : ''}">
+        ${avatar(w.key, 'xs')}<span>${esc(whoShort(w.key))}</span>
+      </button>`).join('')}
+  </div>`;
+}
+function bindWhoPicker(root, id, initial) {
+  let value = initial;
+  const box = root.querySelector('#' + id);
+  box.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-who]');
+    if (!b) return;
+    value = b.dataset.who;
+    box.querySelectorAll('[data-who]').forEach((x) => {
+      const on = x === b;
+      x.classList.toggle('on', on);
+      x.setAttribute('aria-checked', String(on));
+    });
+  });
+  return () => value;
+}
+
 const state = {
   db: null,
   places: [],
   visits: [],
+  wishes: [],    // lista želja (redoslijed = position)
+  expenses: [],  // zasebni troškovi
   stats: new Map(), // place_id -> placeStats
   unsubscribe: null,
 };
@@ -35,6 +86,9 @@ async function refresh() {
   const data = await state.db.loadAll();
   state.places = data.places;
   state.visits = data.visits;
+  state.wishes = data.wishes || [];
+  state.expenses = data.expenses || [];
+  state.placeMap = new Map(state.places.map((p) => [p.id, p]));
 
   const byPlace = new Map();
   for (const v of state.visits) {
@@ -48,7 +102,7 @@ async function refresh() {
 }
 
 const statsOf = (id) => state.stats.get(id) || placeStats([], CAT_KEYS);
-const placeById = (id) => state.places.find((p) => p.id === id);
+const placeById = (id) => state.placeMap?.get(id) || state.places.find((p) => p.id === id);
 const overallOf = (visit) => visitOverall(visit, CAT_KEYS);
 
 /** Svi do sad upisani gradovi (za prijedloge). */
@@ -210,10 +264,20 @@ async function route({ keepScroll = false } = {}) {
   try {
     if (!a) { setMode({ nav: 'home' }); return viewHome(); }
     if (a === 'place' && b) { setMode({ nav: 'home' }); return viewPlace(b); }
-    if (a === 'add') { setMode({ nav: '', form: true }); return viewVisitForm({ placeId: params.get('place') }); }
+    if (a === 'add') { setMode({ nav: '', form: true }); return viewVisitForm({ placeId: params.get('place'), wishId: params.get('wish') }); }
     if (a === 'visit' && b) { setMode({ nav: '', form: true }); return viewVisitForm({ visitId: b }); }
     if (a === 'place-edit' && b) { setMode({ nav: '', form: true }); return viewPlaceEdit(b); }
     if (a === 'ranking') { setMode({ nav: 'ranking' }); return viewRanking(); }
+    if (a === 'wishes') { homeState.tab = 'wishes'; setMode({ nav: 'home' }); return viewHome(); }
+    if (a === 'map') { setMode({ nav: 'map' }); return viewMap(); }
+    if (a === 'wish-add') { setMode({ nav: '', form: true }); return viewWishForm({}); }
+    if (a === 'wish' && b) { setMode({ nav: '', form: true }); return viewWishForm({ wishId: b }); }
+    if (a === 'profile' && !b) { setMode({ nav: 'profile' }); return viewProfiles(); }
+    if (a === 'profile' && b) { setMode({ nav: 'profile' }); return viewProfile(b); }
+    if (a === 'memory' && b) { setMode({ nav: 'profile' }); return viewMemory(b); }
+    if (a === 'wallet') { location.hash = '#/profile'; return; }
+    if (a === 'expense-add') { setMode({ nav: '', form: true }); return viewExpenseForm({ placeId: params.get('place'), who: params.get('who') }); }
+    if (a === 'expense' && b) { setMode({ nav: '', form: true }); return viewExpenseForm({ expenseId: b }); }
     location.hash = '#/';
   } catch (err) {
     console.error(err);
@@ -222,7 +286,7 @@ async function route({ keepScroll = false } = {}) {
 }
 
 function isEditing() {
-  return /^#\/(add|visit|place-edit)/.test(location.hash);
+  return /^#\/(add|visit|place-edit|wish-add|wish\/|expense)/.test(location.hash);
 }
 
 // ---------------------------------------------------------------------
@@ -268,9 +332,17 @@ const MIN_SCORES = [
   { v: 4, label: '4+' },
   { v: 4.5, label: '4,5+' },
 ];
-const homeState = { q: '', tab: 'recent', minScore: null, feats: [] };
+const homeState = { q: '', tab: 'recent', minScore: null, feats: [], who: null, showAll: {} };
+const LIST_SIZE = 10;
 
-const filterCount = (f = homeState) => (f.minScore != null ? 1 : 0) + f.feats.length;
+function showAllButton(total) {
+  if (total <= LIST_SIZE) return '';
+  const open = !!homeState.showAll[homeState.tab];
+  return `<button type="button" class="btn ghost block show-all" data-showall aria-expanded="${open}">${open ? 'Prikaži manje' : `Prikaži sve (${total})`}</button>`;
+}
+const cap = (list) => (homeState.showAll[homeState.tab] ? list : list.slice(0, LIST_SIZE));
+
+const filterCount = (f = homeState) => (f.minScore != null ? 1 : 0) + (f.who ? 1 : 0) + f.feats.length;
 
 /** Kafići koji prolaze tražilicu, karticu (Nedavno/Favoriti) i filter. */
 function filterPlaces(f = homeState) {
@@ -283,6 +355,7 @@ function filterPlaces(f = homeState) {
     }
     const has = p.tags || [];
     if (!f.feats.every((k) => has.includes(k))) return false;
+    if (f.who && !state.visits.some((v) => v.place_id === p.id && whoOf(v) === f.who)) return false;
     if (!q) return true;
     return `${p.name} ${p.city || ''}`.toLowerCase().includes(q);
   });
@@ -317,10 +390,11 @@ function viewHome() {
         <div class="seg" id="tabs">
           <button data-tab="recent" class="${homeState.tab === 'recent' ? 'on' : ''}">Nedavno</button>
           <button data-tab="fav" class="tab-fav ${homeState.tab === 'fav' ? 'on' : ''}">${HEART}Favoriti</button>
+          <button data-tab="wishes" class="tab-wish ${homeState.tab === 'wishes' ? 'on' : ''}">${ICON_BOOKMARK}Želje</button>
         </div>
-        <button type="button" class="filter-btn" id="open-filter" aria-haspopup="dialog">
+        <button type="button" class="filter-btn" id="open-filter" aria-haspopup="dialog" aria-label="Filter">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
-          Filter<span class="filter-count" id="filter-count"></span>
+          <span class="filter-count" id="filter-count"></span>
         </button>
       </div>
       <div class="active-filters" id="active-filters"></div>
@@ -353,25 +427,49 @@ function viewHome() {
     if (homeState.minScore != null) {
       pills.push(`<button type="button" class="pill" data-clear="score">Ocjena ${esc(MIN_SCORES.find((s) => s.v === homeState.minScore).label)}<span aria-hidden="true">×</span></button>`);
     }
+    if (homeState.who) {
+      pills.push(`<button type="button" class="pill" data-clear="who">${esc(whoShort(homeState.who))}<span aria-hidden="true">×</span></button>`);
+    }
     for (const k of homeState.feats) {
       pills.push(`<button type="button" class="pill" data-clear="${esc(k)}">${esc(featureLabel(k))}<span aria-hidden="true">×</span></button>`);
     }
     $('#active-filters').innerHTML = pills.join('');
     $('#active-filters').hidden = !pills.length;
 
+    const wishMode = homeState.tab === 'wishes';
+    $('#open-filter').hidden = wishMode;
+    if (wishMode) {
+      $('#last-visit-slot').hidden = true;
+      $('#active-filters').hidden = true;
+      const q = homeState.q.trim().toLowerCase();
+      const wishes = state.wishes.filter((w) => !q || `${w.name} ${w.city || ''}`.toLowerCase().includes(q));
+      $('#list-meta').textContent = wishes.length ? `${wishes.length === 1 ? '1 želja' : `${wishes.length} želja`} · strelicama mijenjate redoslijed` : '';
+      $('#list').innerHTML = wishesHTML(cap(wishes), !!q) + showAllButton(wishes.length);
+      return;
+    }
     $('#list-meta').textContent = placesWord(items.length);
     let empty = 'Nijedan kafić ne odgovara. Probajte maknuti neki filter.';
     if (homeState.tab === 'fav' && !state.places.some((p) => p.favorite)) {
       empty = 'Još nemate favorita. Dodirnite srce na kafiću da ga dodate.';
     }
     $('#list').innerHTML = items.length
-      ? items.map(placeCard).join('')
+      ? cap(items).map(placeCard).join('') + showAllButton(items.length)
       : `<p class="muted center pad">${empty}</p>`;
   };
   renderHomeList = renderList;
   renderList();
 
   $('#q').addEventListener('input', debounce((e) => { homeState.q = e.target.value; renderList(); }));
+  $('#list').addEventListener('click', async (e) => {
+    if (e.target.closest('[data-showall]')) {
+      homeState.showAll[homeState.tab] = !homeState.showAll[homeState.tab];
+      renderList();
+      return;
+    }
+    const btn = e.target.closest('[data-move]');
+    if (!btn || btn.disabled) return;
+    await moveWish(btn.closest('.wish').dataset.id, Number(btn.dataset.move), renderList);
+  });
   $('#tabs').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -384,6 +482,7 @@ function viewHome() {
     const b = e.target.closest('[data-clear]');
     if (!b) return;
     if (b.dataset.clear === 'score') homeState.minScore = null;
+    else if (b.dataset.clear === 'who') homeState.who = null;
     else homeState.feats = homeState.feats.filter((k) => k !== b.dataset.clear);
     renderList();
   });
@@ -392,6 +491,7 @@ function viewHome() {
 /** Ladica s filterom: minimalna ocjena + što kafić ima. */
 function openFilter(onApply) {
   const draft = { ...homeState, feats: [...homeState.feats] };
+  const whoOrder = PROFILES.length === 2 ? [PROFILES[0], JOINT, PROFILES[1]] : [...PROFILES, JOINT];
 
   const wrap = document.createElement('div');
   wrap.className = 'dialog-backdrop';
@@ -408,6 +508,12 @@ function openFilter(onApply) {
         ${MIN_SCORES.map((s) => `<button type="button" data-v="${s.v ?? ''}" class="${draft.minScore === s.v ? 'on' : ''}">${esc(s.label)}</button>`).join('')}
       </div>
 
+      <h3 class="sheet-label">Tko je bio</h3>
+      <div class="seg" id="fl-who">
+        <button type="button" data-who="" class="${!draft.who ? 'on' : ''}">Svi</button>
+        ${whoOrder.map((w) => `<button type="button" data-who="${esc(w.key)}" class="${draft.who === w.key ? 'on' : ''}">${esc(whoShort(w.key))}</button>`).join('')}
+      </div>
+
       <h3 class="sheet-label">Kafić ima</h3>
       <div class="check-list" id="fl-feats">
         ${FEATURES.map((f) => `
@@ -422,6 +528,7 @@ function openFilter(onApply) {
 
   const sync = () => {
     $$('#fl-score button', wrap).forEach((b) => b.classList.toggle('on', (b.dataset.v === '' ? null : Number(b.dataset.v)) === draft.minScore));
+    $$('#fl-who button', wrap).forEach((b) => b.classList.toggle('on', (b.dataset.who || null) === draft.who));
     $$('#fl-feats .check-row', wrap).forEach((r) => r.setAttribute('aria-checked', String(draft.feats.includes(r.dataset.k))));
     const n = filterPlaces(draft).length;
     $('#fl-apply', wrap).textContent = n ? `Prikaži ${placesWord(n)}` : 'Nema takvih kafića';
@@ -432,6 +539,8 @@ function openFilter(onApply) {
     if (e.target === wrap) return close();
     const score = e.target.closest('#fl-score button');
     if (score) { draft.minScore = score.dataset.v === '' ? null : Number(score.dataset.v); return sync(); }
+    const whoBtn = e.target.closest('#fl-who button');
+    if (whoBtn) { draft.who = whoBtn.dataset.who || null; return sync(); }
     const row = e.target.closest('.check-row');
     if (row) {
       const k = row.dataset.k;
@@ -439,9 +548,10 @@ function openFilter(onApply) {
       return sync();
     }
     const act = e.target.closest('[data-act]')?.dataset.act;
-    if (act === 'clear') { draft.minScore = null; draft.feats = []; return sync(); }
+    if (act === 'clear') { draft.minScore = null; draft.feats = []; draft.who = null; return sync(); }
     if (act === 'apply') {
       homeState.minScore = draft.minScore;
+      homeState.who = draft.who;
       homeState.feats = FEATURE_KEYS.filter((k) => draft.feats.includes(k));
       close();
       onApply();
@@ -449,6 +559,196 @@ function openFilter(onApply) {
   });
 
   sync();
+  document.body.appendChild(wrap);
+}
+
+// ---------------------------------------------------------------------
+//  Karta županija
+// ---------------------------------------------------------------------
+const SHADES = [
+  { min: 1, cls: 'lv1', label: '1' },
+  { min: 2, cls: 'lv2', label: '2–3' },
+  { min: 4, cls: 'lv3', label: '4–6' },
+  { min: 7, cls: 'lv4', label: '7+' },
+];
+const shadeOf = (n) => [...SHADES].reverse().find((x) => n >= x.min)?.cls || 'lv0';
+
+/** Posjeti po županijama za zadane kafiće (poštuje filter "tko je bio"). */
+function countyCounts(places, who = null) {
+  const ids = new Set(places.map((p) => p.id));
+  const countyOf = new Map(places.map((p) => [p.id, countyOfPlace(p)]));
+  const counts = {};
+  const unknown = new Set();
+  for (const v of state.visits) {
+    if (!ids.has(v.place_id)) continue;
+    if (who && whoOf(v) !== who) continue;
+    const c = countyOf.get(v.place_id);
+    if (!c) { unknown.add(v.place_id); continue; }
+    counts[c] = (counts[c] || 0) + 1;
+  }
+  return { counts, countyOf, unknown: [...unknown].map(placeById).filter(Boolean) };
+}
+
+function mapHTML(places, who = null) {
+  const { counts, unknown } = countyCounts(places, who);
+  const won = Object.keys(counts).length;
+  const total = COUNTIES.length;
+  const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  return `
+    <section class="map-card">
+      <div class="map-head">
+        <div>
+          <span class="map-label">${who ? `${esc(who === JOINT.key ? 'Zajedno' : whoName(who))} · osvojeno` : 'Osvojili ste'}</span>
+          <b class="map-big">${won}<small> / ${total} županija</small></b>
+        </div>
+        <span class="map-ring" style="--p:${(won / total) * 100}">${Math.round((won / total) * 100)}%</span>
+      </div>
+      <div class="map-wrap">
+        <svg class="hr-map" viewBox="0 0 ${MAP_W} ${MAP_H}" role="img" aria-label="Karta Hrvatske po županijama">
+          ${COUNTIES.map((c) => {
+            const n = counts[c.id] || 0;
+            return `<path class="county ${shadeOf(n)}" d="${c.d}" data-county="${c.id}" tabindex="0" role="button" aria-label="${esc(c.name)}: ${n ? visitsWord(n) : 'niste bili'}"><title>${esc(c.name)}</title></path>`;
+          }).join('')}
+        </svg>
+      </div>
+      <div class="map-legend" aria-hidden="true">
+        <span><i class="lv0"></i>0</span>
+        ${SHADES.map((x) => `<span><i class="${x.cls}"></i>${x.label}</span>`).join('')}
+        <span class="lg-note">posjeta</span>
+      </div>
+      ${best ? `<p class="muted small center">Najviše posjeta: <b>${esc(countyName(best[0]))}</b> (${best[1]})</p>` : `<p class="muted small center">Dodirnite županiju da vidite kafiće u njoj.</p>`}
+    </section>
+    ${unknown.length ? `
+      <p class="map-unknown">
+        ${unknown.length === 1 ? '1 kafić nije' : `${unknown.length} kafića nisu`} na karti jer im ne znam županiju:
+        ${unknown.map((p) => `<a href="#/place-edit/${esc(p.id)}">${esc(p.name)}</a>`).join(', ')}. Dodajte im grad ili lokaciju.
+      </p>` : ''}`;
+}
+
+const mapState = { who: JOINT.key };
+
+/** 1 grad, 2 grada, 5 gradova, 21 grad, 22 grada */
+function citiesWord(n) {
+  const a = n % 10;
+  const b = n % 100;
+  if (a === 1 && b !== 11) return `${n} grad`;
+  if (a >= 2 && a <= 4 && (b < 12 || b > 14)) return `${n} grada`;
+  return `${n} gradova`;
+}
+
+/** Posjećeni gradovi za osobu: [{ name, county, visits, cafes }] */
+function visitedCities(who) {
+  const map = new Map();
+  for (const v of state.visits) {
+    if (who && whoOf(v) !== who) continue;
+    const p = placeById(v.place_id);
+    const raw = (p?.city || '').trim();
+    if (!raw) continue;
+    const name = canonicalCity(raw) || raw;
+    const key = name.toLowerCase();
+    const row = map.get(key) || { name, county: countyOfPlace(p), visits: 0, cafes: new Set() };
+    row.visits += 1;
+    row.cafes.add(p.id);
+    map.set(key, row);
+  }
+  return [...map.values()]
+    .map((r) => ({ ...r, cafes: r.cafes.size }))
+    .sort((a, b) => b.visits - a.visits || a.name.localeCompare(b.name, 'hr'));
+}
+
+function citiesHTML(who) {
+  const list = visitedCities(who);
+  return `
+    <section class="cat-card cities-card">
+      <div class="cities-head">
+        <div>
+          <h2 class="section-title">Gradovi</h2>
+          <b class="cities-big">${list.length}</b>
+          <span class="muted small">${list.length === 1 ? 'posjećen grad' : 'posjećenih gradova'}</span>
+        </div>
+        <span class="cities-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 21h18M5 21V10l4-3v14M9 21V4l6 4v13M15 21v-9l4 2v7"/></svg></span>
+      </div>
+      ${list.length ? `<ul class="city-list ${list.length > 5 ? 'collapsed' : ''}" id="city-list">${list.map((c, i) => `
+        <li class="${i >= 5 ? 'more' : ''}">
+          <span class="cl-pos">${i + 1}</span>
+          <span class="cl-name"><b>${esc(c.name)}</b><small>${esc(c.county ? countyName(c.county) : 'nije na karti')}</small></span>
+          <span class="cl-n">${c.visits}<small>${c.visits % 10 === 1 && c.visits % 100 !== 11 ? 'posjet' : 'posjeta'}</small></span>
+        </li>`).join('')}</ul>
+      ${list.length > 5 ? `<button type="button" class="btn ghost block show-all" id="cities-toggle" aria-expanded="false">Prikaži sve gradove (${list.length})</button>` : ''}`
+      : '<p class="muted small">Još nema posjeta s upisanim gradom.</p>'}
+    </section>`;
+}
+
+function viewMap() {
+  const order = PROFILES.length === 2 ? [PROFILES[0], JOINT, PROFILES[1]] : [...PROFILES, JOINT];
+  view.innerHTML = `
+    <h1 class="page-title">Karta</h1>
+    <div class="who-picker map-who" id="map-who" role="radiogroup" aria-label="Čija karta">
+      ${order.map((w) => `
+        <button type="button" role="radio" data-who="${esc(w.key)}" class="${mapState.who === w.key ? 'on' : ''}" aria-checked="${mapState.who === w.key}">
+          ${avatar(w.key, 'xs')}<span>${esc(whoShort(w.key))}</span>
+        </button>`).join('')}
+    </div>
+    <div id="map-slot"></div>`;
+  const paint = () => {
+    $('#map-slot').innerHTML = mapHTML(state.places, mapState.who) + citiesHTML(mapState.who);
+    $$('#map-who [data-who]').forEach((b) => {
+      const on = (b.dataset.who || null) === mapState.who;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+    });
+  };
+  paint();
+  $('#map-who').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-who]');
+    if (!b) return;
+    mapState.who = b.dataset.who;
+    paint();
+  });
+  $('#map-slot').addEventListener('click', (e) => {
+    const t = e.target.closest('#cities-toggle');
+    if (t) {
+      const ul = $('#city-list');
+      const open = ul.classList.toggle('collapsed') === false;
+      t.setAttribute('aria-expanded', String(open));
+      t.textContent = open ? 'Prikaži manje' : `Prikaži sve gradove (${ul.children.length})`;
+      return;
+    }
+    const c = e.target.closest('[data-county]');
+    if (c) openCounty(c.dataset.county, state.places, mapState.who);
+  });
+  $('#map-slot').addEventListener('keydown', (e) => {
+    const c = e.target.closest('[data-county]');
+    if (c && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openCounty(c.dataset.county, state.places, mapState.who); }
+  });
+}
+
+/** Ladica s kafićima u županiji. */
+function openCounty(id, places, who = null) {
+  const { counts, countyOf } = countyCounts(places, who);
+  const here = places.filter((p) => countyOf.get(p.id) === id && state.visits.some((v) => v.place_id === p.id && (!who || whoOf(v) === who)));
+  const wrap = document.createElement('div');
+  wrap.className = 'dialog-backdrop';
+  wrap.innerHTML = `
+    <div class="dialog sheet county-sheet" role="dialog" aria-modal="true" aria-label="${esc(countyName(id))}">
+      <div class="sheet-grip" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <h2>${esc(countyName(id))}</h2>
+        <span class="muted small">${counts[id] ? visitsWord(counts[id]) : ''}</span>
+      </div>
+      ${here.length ? `<div class="county-list">${here.map((p) => {
+        const st = statsOf(p.id);
+        return `<a href="#/place/${esc(p.id)}" class="county-row">
+          <span><b>${esc(p.name)}</b><small>${esc([p.city, visitsWord(st.visitCount)].filter(Boolean).join(' · '))}</small></span>
+          <span class="badge tier-${tier(st.overall)}"><b>${fmt(st.overall)}</b></span>
+        </a>`;
+      }).join('')}</div>`
+      : `<p class="muted center pad">Ovdje još niste bili na kavi.</p>`}
+      <button type="button" class="btn link-btn block" data-close>Zatvori</button>
+    </div>`;
+  wrap.addEventListener('click', (e) => {
+    if (e.target === wrap || e.target.closest('[data-close]') || e.target.closest('a')) wrap.remove();
+  });
   document.body.appendChild(wrap);
 }
 
@@ -492,6 +792,7 @@ function viewPlace(id) {
   const st = statsOf(id);
   const rated = CATEGORIES.filter((c) => st.cats[c.key] != null);
   const visits = state.visits.filter((v) => v.place_id === id);
+  const spent = moneyEntries(state.visits, state.expenses).filter((e) => e.place_id === id).reduce((t, e) => t + e.amount, 0);
 
   view.innerHTML = `
     <div class="place-top">
@@ -506,6 +807,7 @@ function viewPlace(id) {
         <h1>${esc(p.name)}</h1>
         <p class="muted">${esc([p.city, visitsWord(st.visitCount)].filter(Boolean).join(' · '))}</p>
         ${locationSummary(p) ? `<p class="loc-line">${esc(locationSummary(p))}</p>` : ''}
+        ${spent > 0 ? `<p class="spent-line">Ukupno potrošeno: <b>${esc(fmtEur(Math.round(spent * 100) / 100))}</b></p>` : ''}
         ${featureTags(p)}
       </div>
       <div class="badge big tier-${tier(st.overall)}">
@@ -575,9 +877,10 @@ function visitCard(v) {
   return `
     <article class="visit">
       <header>
-        <span class="v-date">${esc(fmtLong(v.visit_date))}</span>
+        <span class="v-date">${esc(fmtLong(v.visit_date))}<span class="who-chip w-${esc(whoOf(v))}">${avatar(whoOf(v), 'xxs')}${esc(whoShort(whoOf(v)))}</span></span>
         <span class="v-score">${starsDisplay(ov, 'sm')}<b>${fmt(ov)}</b></span>
       </header>
+      ${v.amount > 0 ? `<p class="v-amount">Potrošili smo <b>${esc(fmtEur(v.amount))}</b></p>` : ''}
       ${chips ? `<ul class="rchips">${chips}</ul>` : ''}
       <footer>
         <a href="#/visit/${esc(v.id)}">Uredi</a>
@@ -607,14 +910,139 @@ function formHeader(title, backHref) {
     </div>`;
 }
 
-function citiesDatalist() {
-  return `<datalist id="cities-dl">${knownCities().map((c) => `<option value="${esc(c)}"></option>`).join('')}</datalist>`;
+/** Iznos: kad se izađe iz polja, "5" -> "5,00", "5,2" -> "5,20". */
+function bindMoneyField(input) {
+  if (!input) return;
+  input.addEventListener('blur', () => {
+    const n = parseAmount(input.value);
+    if (n != null && !Number.isNaN(n)) input.value = amountInputValue(n);
+  });
+}
+
+/** Prijedlozi postojećih kafića dok se piše naziv (od 2 slova). */
+function bindPlaceSuggest(root, id) {
+  const input = root.querySelector('#' + id);
+  const list = root.querySelector(`#${id}-list`);
+  let items = [];
+  const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); };
+  const open = () => {
+    const q = norm(input.value);
+    if (q.length < 2) return close();
+    const scored = [];
+    for (const p of state.places) {
+      const k = norm(p.name);
+      let r = -1;
+      if (k === q) r = 0;
+      else if (k.startsWith(q)) r = 1;
+      else if (k.split(/[\s-]+/).some((w) => w.startsWith(q))) r = 2;
+      else if (k.includes(q)) r = 3;
+      if (r >= 0) scored.push([r, p]);
+    }
+    scored.sort((a, b) => a[0] - b[0] || (statsOf(b[1].id).lastVisit || '').localeCompare(statsOf(a[1].id).lastVisit || '') || a[1].name.localeCompare(b[1].name, 'hr'));
+    items = scored.slice(0, 6).map((x) => x[1]);
+    if (!items.length || (items.length === 1 && norm(items[0].name) === q)) return close();
+    list.innerHTML = items.map((p, i) => {
+      const st = statsOf(p.id);
+      return `<li role="option" data-i="${i}">
+        <span class="ps-name"><b>${esc(p.name)}</b><small>${esc([p.city, st.visitCount ? visitsWord(st.visitCount) : ''].filter(Boolean).join(' · '))}</small></span>
+        ${st.overall != null ? `<span class="badge tier-${tier(st.overall)}"><b>${fmt(st.overall)}</b></span>` : ''}
+      </li>`;
+    }).join('');
+    list.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+  };
+  const pick = (p) => {
+    input.value = p.name;
+    close();
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    close();
+  };
+  input.addEventListener('input', (e) => { if (e.isTrusted) open(); });
+  input.addEventListener('focus', open);
+  list.addEventListener('pointerdown', (e) => {
+    const li = e.target.closest('li');
+    if (!li) return;
+    e.preventDefault();
+    pick(items[Number(li.dataset.i)]);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !list.hidden && items.length) { e.preventDefault(); pick(items[0]); }
+    if (e.key === 'Escape') close();
+  });
+  input.addEventListener('blur', () => setTimeout(close, 120));
+}
+
+/** Polje Grad s prijedlozima od 2 slova i upozorenjem za nepoznat grad. */
+function cityFieldHTML(id, value) {
+  return `
+    <div class="city-field" id="${id}-wrap">
+      <input id="${id}" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="words" placeholder="Počnite pisati, npr. Sp…" value="${esc(value || '')}"
+        role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${id}-list">
+      <ul class="city-suggest" id="${id}-list" role="listbox" hidden></ul>
+      <p class="city-warn" id="${id}-warn" hidden></p>
+    </div>`;
+}
+
+function bindCityField(root, id) {
+  const input = root.querySelector('#' + id);
+  const list = root.querySelector(`#${id}-list`);
+  const warn = root.querySelector(`#${id}-warn`);
+  const used = () => [...new Set(state.places.map((p) => (p.city || '').trim()).filter(Boolean))];
+  let items = [];
+
+  const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); };
+  const check = () => {
+    const v = input.value.trim();
+    // nepoznat grad: upozori (možda je tipfeler), ali dopusti spremanje
+    const known = !v || canonicalCity(v) || used().some((c) => c.toLowerCase() === v.toLowerCase() && canonicalCity(c));
+    warn.hidden = !!known;
+    warn.textContent = known ? '' : `„${v}” nije na popisu gradova, pa se kafić neće vidjeti na karti. Provjerite je li dobro napisano ili dodajte lokaciju.`;
+  };
+  const pick = (name) => {
+    input.value = name;
+    close();
+    check();
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const open = () => {
+    items = suggestCities(input.value, used());
+    const v = input.value.trim().toLowerCase();
+    if (!items.length || (items.length === 1 && items[0].toLowerCase() === v)) { close(); return; }
+    list.innerHTML = items.map((n, i) => `<li role="option" data-i="${i}">${esc(n)}</li>`).join('');
+    list.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+  };
+
+  input.addEventListener('input', () => { open(); warn.hidden = true; });
+  input.addEventListener('focus', open);
+  // pointerdown prije blur-a, da dodir na prijedlog ne zatvori popis prerano
+  list.addEventListener('pointerdown', (e) => {
+    const li = e.target.closest('li');
+    if (!li) return;
+    e.preventDefault();
+    pick(items[Number(li.dataset.i)]);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !list.hidden && items.length) { e.preventDefault(); pick(items[0]); }
+    if (e.key === 'Escape') close();
+  });
+  input.addEventListener('blur', () => {
+    setTimeout(() => {
+      close();
+      // ako je upisano bez kvačica ili malim slovima, ispravi u pravo ime
+      const fixed = canonicalCity(input.value);
+      if (fixed && fixed !== input.value.trim()) input.value = fixed;
+      check();
+    }, 120);
+  });
+  check();
+  return { refresh: check };
 }
 
 // ---------------------------------------------------------------------
 //  Ekran: novi / uredi posjet
 // ---------------------------------------------------------------------
-function viewVisitForm({ placeId, visitId }) {
+function viewVisitForm({ placeId, visitId, wishId }) {
   const editing = visitId ? state.visits.find((v) => v.id === visitId) : null;
   if (visitId && !editing) {
     view.innerHTML = `<div class="empty"><p>Taj posjet više ne postoji.</p><a class="btn primary" href="#/">Natrag</a></div>`;
@@ -629,19 +1057,26 @@ function viewVisitForm({ placeId, visitId }) {
   const ratings = {};
   for (const k of CAT_KEYS) if (editing?.ratings?.[k] != null) ratings[k] = editing.ratings[k];
   let date = editing?.visit_date || todayISO();
-  const back = lockedPlace ? `#/place/${lockedPlace.id}` : '#/';
+  const fromWish = !editing && !lockedPlace && wishId ? state.wishes.find((w) => w.id === wishId) : null;
+  const back = lockedPlace ? `#/place/${lockedPlace.id}` : fromWish ? '#/wishes' : '#/';
 
   view.innerHTML = `
     ${formHeader(editing ? 'Uredi posjet' : 'Novi posjet', back)}
     <form id="f" class="form" novalidate>
+      <span class="label-text">Tko je bio?</span>
+      ${whoPicker(editing ? whoOf(editing) : JOINT.key, 'f-who')}
+
       ${lockedPlace ? `
         <div class="locked-place">
           <span class="muted small">Kafić</span>
           <b>${esc(lockedPlace.name)}</b>
         </div>` : `
         <label for="f-name">Kafić</label>
-        <input id="f-name" list="places-dl" autocomplete="off" autocapitalize="words" placeholder="Npr. Kavana Mali Mir" required>
-        <datalist id="places-dl">${state.places.map((p) => `<option value="${esc(p.name)}">${esc(p.city || '')}</option>`).join('')}</datalist>
+        <div class="city-field">
+          <input id="f-name" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="words" placeholder="Npr. Kavana Mali Mir" value="${esc(fromWish?.name || '')}" required
+            role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="f-name-list">
+          <ul class="city-suggest place-suggest" id="f-name-list" role="listbox" hidden></ul>
+        </div>
         <div id="pick-wrap" hidden>
           <label for="f-pick">Koji od njih?</label>
           <select id="f-pick"></select>
@@ -649,8 +1084,7 @@ function viewVisitForm({ placeId, visitId }) {
         <p class="hint-line" id="place-hint"></p>`}
 
       <label for="f-city">Grad</label>
-      <input id="f-city" list="cities-dl" autocomplete="off" autocapitalize="words" placeholder="Npr. Split" value="${esc(lockedPlace?.city || '')}">
-      ${citiesDatalist()}
+      ${cityFieldHTML('f-city', lockedPlace?.city || fromWish?.city || '')}
 
       <span class="label-text">Lokacija</span>
       ${locationFieldHTML('f')}
@@ -668,6 +1102,12 @@ function viewVisitForm({ placeId, visitId }) {
       <div class="rate-list">${CATEGORIES.map((c) => rateRow(c, ratings[c.key])).join('')}</div>
       <p class="hint-line">Ocijenite samo ono što želite. Dodir na istu zvjezdicu briše ocjenu.</p>
 
+      <label for="f-amount">Potrošili smo <span class="opt">neobavezno</span></label>
+      <div class="money-input">
+        <input id="f-amount" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${esc(amountInputValue(editing?.amount))}">
+        <span aria-hidden="true">€</span>
+      </div>
+
       <span class="label-text">Što kafić ima</span>
       <div id="f-features">${featureSwitches(lockedPlace ? featuresOf(lockedPlace) : [])}</div>
 
@@ -679,7 +1119,10 @@ function viewVisitForm({ placeId, visitId }) {
 
   const form = $('#f');
   bindSwitches(form);
+  const cityField = bindCityField(form, 'f-city');
+  bindMoneyField($('#f-amount'));
   const loc = bindLocationField(form, 'f', lockedPlace);
+  const getWho = bindWhoPicker(form, 'f-who', editing ? whoOf(editing) : JOINT.key);
 
   // ---- datum (kalendar) ----
   const paintDate = () => {
@@ -697,6 +1140,7 @@ function viewVisitForm({ placeId, visitId }) {
   const applyPlace = (p) => {
     // kad se prepozna postojeći kafić, popuni njegov grad i što ima
     $('#f-city').value = p?.city || '';
+    cityField.refresh();
     setSwitches(form, p ? featuresOf(p) : []);
     loc.set(p);
   };
@@ -722,6 +1166,8 @@ function viewVisitForm({ placeId, visitId }) {
       : typed ? 'Novi kafić.' : '';
   };
   nameInput?.addEventListener('input', syncPlace);
+  if (nameInput) bindPlaceSuggest(form, 'f-name');
+  if (fromWish) syncPlace();
 
   // ---- zvjezdice + ocjena uživo ----
   const updateLive = () => {
@@ -753,11 +1199,13 @@ function viewVisitForm({ placeId, visitId }) {
     const errEl = $('#f-error');
     errEl.textContent = '';
     const name = lockedPlace ? lockedPlace.name : nameInput.value.trim();
-    const city = $('#f-city').value.trim();
+    const city = canonicalCity($('#f-city').value) || $('#f-city').value.trim();
     const feats = readSwitches(form);
     const where = loc.get();
     if (!name) { errEl.textContent = 'Upišite naziv kafića.'; nameInput?.focus(); return; }
     if (!Object.keys(ratings).length) { errEl.textContent = 'Ocijenite barem jednu kategoriju.'; return; }
+    const amount = parseAmount($('#f-amount').value);
+    if (Number.isNaN(amount)) { errEl.textContent = 'Iznos upišite kao broj, npr. 6,50'; $('#f-amount').focus(); return; }
 
     if (!editing && chosenPlace) {
       const dup = state.visits.find((v) => v.place_id === chosenPlace.id && v.visit_date === date);
@@ -779,12 +1227,24 @@ function viewVisitForm({ placeId, visitId }) {
         await state.db.updatePlace(place.id, placePatch(place, { city: city || null, features: feats, ...where }));
       }
 
-      const payload = { place_id: place.id, visit_date: date, ratings: { ...ratings } };
+      const payload = { place_id: place.id, visit_date: date, ratings: { ...ratings }, amount, who: getWho() };
       if (editing) await state.db.updateVisit(editing.id, payload);
       else await state.db.createVisit(payload);
 
+      // posjećen kafić s liste želja -> makni ga s liste
+      let leftWishlist = false;
+      if (!editing) {
+        const key = name.trim().toLowerCase();
+        for (const w of state.wishes) {
+          if (w.id === fromWish?.id || w.name.trim().toLowerCase() === key) {
+            await state.db.deleteWish(w.id);
+            leftWishlist = true;
+          }
+        }
+      }
+
       await refresh();
-      toast('Spremljeno');
+      toast(leftWishlist ? 'Spremljeno i maknuto s liste želja' : 'Spremljeno');
       location.hash = `#/place/${place.id}`;
     } catch (err) {
       console.error(err);
@@ -811,8 +1271,7 @@ function viewPlaceEdit(id) {
       <label for="p-name">Naziv</label>
       <input id="p-name" value="${esc(p.name)}" autocapitalize="words" required>
       <label for="p-city">Grad</label>
-      <input id="p-city" list="cities-dl" value="${esc(p.city || '')}" autocapitalize="words" autocomplete="off" placeholder="Npr. Split">
-      ${citiesDatalist()}
+      ${cityFieldHTML('p-city', p.city || '')}
       <span class="label-text">Lokacija</span>
       ${locationFieldHTML('p')}
       <span class="label-text">Što kafić ima</span>
@@ -826,6 +1285,7 @@ function viewPlaceEdit(id) {
 
   const form = $('#pf');
   bindSwitches(form);
+  bindCityField(form, 'p-city');
   const loc = bindLocationField(form, 'p', p);
 
   form.addEventListener('submit', async (e) => {
@@ -835,7 +1295,7 @@ function viewPlaceEdit(id) {
     if (!name) { err.textContent = 'Naziv ne može biti prazan.'; return; }
     try {
       await state.db.updatePlace(id, placePatch(p, {
-        name, city: $('#p-city').value.trim() || null, features: readSwitches(form), ...loc.get(),
+        name, city: canonicalCity($('#p-city').value) || $('#p-city').value.trim() || null, features: readSwitches(form), ...loc.get(),
       }));
       await refresh();
       toast('Spremljeno');
@@ -865,17 +1325,29 @@ function viewPlaceEdit(id) {
 // ---------------------------------------------------------------------
 //  Ekran: rang lista
 // ---------------------------------------------------------------------
+const RANK_SIZE = 10;
+
 function viewRanking() {
+  // poredak po ocjeni ZADNJEG posjeta (ako se kafić pokvari, pada)
   const rows = state.places
     .map((p) => ({ p, st: statsOf(p.id) }))
-    .filter((x) => x.st.overall != null)
+    .filter((x) => x.st.lastScore != null)
     .sort((a, b) =>
-      b.st.overall - a.st.overall ||
-      b.st.visitCount - a.st.visitCount ||
-      a.p.name.localeCompare(b.p.name, 'hr'));
+      b.st.lastScore - a.st.lastScore ||
+      (b.st.lastScoreDate || '').localeCompare(a.st.lastScoreDate || '') ||
+      a.p.name.localeCompare(b.p.name, 'hr'))
+    .slice(0, RANK_SIZE);
+
+  const trend = (st) => {
+    if (st.prevScore == null) return '';
+    const d = Math.round((st.lastScore - st.prevScore) * 10) / 10;
+    if (d === 0) return '';
+    return `<span class="trend ${d > 0 ? 'up' : 'down'}" title="Prije ${fmt(st.prevScore)}">${d > 0 ? '▲' : '▼'} ${fmt(Math.abs(d))}</span>`;
+  };
 
   view.innerHTML = `
     <h1 class="page-title">Rang lista</h1>
+    <p class="list-meta">Top ${RANK_SIZE} · po ocjeni zadnjeg posjeta</p>
     <ol class="rank">
       ${rows.length ? rows.map((x, i) => `
         <li>
@@ -883,16 +1355,573 @@ function viewRanking() {
             <span class="pos">${i + 1}</span>
             <span class="rname">
               <b>${esc(x.p.name)}${x.p.favorite ? ` <span class="mini-heart" aria-label="favorit">${HEART}</span>` : ''}</b>
-              <small>${esc([x.p.city, visitsWord(x.st.visitCount)].filter(Boolean).join(' · '))}</small>
+              <small>${esc([x.p.city, `zadnji put ${relDate(x.st.lastScoreDate)}`].filter(Boolean).join(' · '))}</small>
             </span>
             <span class="rval">
-              <b>${fmt(x.st.overall)}</b>
-              ${starsDisplay(x.st.overall, 'xs')}
+              <b>${fmt(x.st.lastScore)}</b>
+              ${trend(x.st) || starsDisplay(x.st.lastScore, 'xs')}
             </span>
           </a>
         </li>`).join('')
       : `<li class="muted center pad">Još nema ocijenjenih kafića. Dodajte prvi posjet gumbom +.</li>`}
     </ol>`;
+}
+
+// ---------------------------------------------------------------------
+//  Ekran: lista želja (redoslijed 1, 2, 3...)
+// ---------------------------------------------------------------------
+const ICON_UP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>';
+const ICON_DOWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+
+const ICON_BOOKMARK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h10a1 1 0 0 1 1 1v16l-6-4-6 4v-16a1 1 0 0 1 1-1z"/></svg>';
+
+/** Lista želja (prikazuje se kao kartica "Želje" na Kafićima). */
+function wishesHTML(list, searching) {
+  const all = state.wishes;
+  const add = `<a class="wish-add" href="#/wish-add">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Dodaj kafić na listu želja
+    </a>`;
+  if (!list.length) {
+    return searching
+      ? `<p class="muted center pad">Nijedna želja ne odgovara pretrazi.</p>`
+      : `${add}<div class="empty">
+          <h2>Lista želja je prazna</h2>
+          <p class="muted">Dodajte kafiće koje želite isprobati. Kad ih posjetite, sami prelaze u Kafiće.</p>
+        </div>`;
+  }
+  return `${add}
+    <ol class="wishes">
+      ${list.map((w) => {
+        const i = all.indexOf(w);
+        return `
+        <li class="wish ${i === 0 ? 'first' : ''}" data-id="${esc(w.id)}">
+          <span class="w-pos">${i + 1}</span>
+          <div class="w-body">
+            <b class="w-name">${esc(w.name)}</b>
+            ${w.city ? `<span class="w-city">${esc(w.city)}</span>` : ''}
+            ${w.note ? `<p class="w-note">${esc(w.note)}</p>` : ''}
+            <div class="w-actions">
+              <a class="w-go" href="#/add?wish=${encodeURIComponent(w.id)}">Posjetili smo</a>
+              <a href="#/wish/${esc(w.id)}">Uredi</a>
+              <a href="${esc(mapsLink({ name: w.name, city: w.city }))}" target="_blank" rel="noopener">Karta</a>
+            </div>
+          </div>
+          <div class="w-move">
+            <button type="button" class="w-arrow" data-move="-1" ${i === 0 || searching ? 'disabled' : ''} aria-label="Pomakni gore">${ICON_UP}</button>
+            <button type="button" class="w-arrow" data-move="1" ${i === all.length - 1 || searching ? 'disabled' : ''} aria-label="Pomakni dolje">${ICON_DOWN}</button>
+          </div>
+        </li>`;
+      }).join('')}
+    </ol>`;
+}
+
+async function moveWish(id, dir, rerender) {
+  const ids = state.wishes.map((w) => w.id);
+  const i = ids.indexOf(id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  // odmah prikaži novi redoslijed, pa spremi
+  state.wishes = ids.map((x) => state.wishes.find((w) => w.id === x));
+  rerender();
+  $(`.wish[data-id="${CSS.escape(id)}"]`)?.classList.add('moved');
+  try {
+    await state.db.reorderWishes(ids);
+  } catch (err) {
+    toast(err.message, 'error');
+    await refresh();
+    rerender();
+  }
+}
+
+function viewWishForm({ wishId }) {
+  const editing = wishId ? state.wishes.find((w) => w.id === wishId) : null;
+  if (wishId && !editing) {
+    view.innerHTML = `<div class="empty"><p>Ta želja više ne postoji.</p><a class="btn primary" href="#/wishes">Natrag</a></div>`;
+    return;
+  }
+  view.innerHTML = `
+    ${formHeader(editing ? 'Uredi želju' : 'Nova želja', '#/wishes')}
+    <form id="wf" class="form" novalidate>
+      <label for="w-name">Kafić</label>
+      <input id="w-name" autocomplete="off" autocapitalize="words" placeholder="Npr. Café Botanica" value="${esc(editing?.name || '')}" required>
+      <p class="hint-line" id="w-hint"></p>
+      <label for="w-city">Grad</label>
+      ${cityFieldHTML('w-city', editing?.city || '')}
+      <label for="w-note">Zašto ga želimo <span class="opt">neobavezno</span></label>
+      <textarea id="w-note" rows="2" maxlength="200" placeholder="Npr. kažu da imaju najbolji kolač od sira">${esc(editing?.note || '')}</textarea>
+      ${editing ? '' : '<p class="hint-line">Novi kafić ide na dno liste. Strelicama ga poslije pomaknete gore.</p>'}
+      <p class="form-error" id="w-error" role="alert"></p>
+      ${editing ? '<button class="btn ghost danger block" type="button" id="w-del">Makni s liste želja</button>' : ''}
+      <div class="save-bar">
+        <button class="btn primary block" type="submit">Spremi</button>
+      </div>
+    </form>`;
+
+  const nameInput = $('#w-name');
+  nameInput.addEventListener('input', () => {
+    const key = nameInput.value.trim().toLowerCase();
+    const visited = key && state.places.find((p) => p.name.trim().toLowerCase() === key);
+    $('#w-hint').textContent = visited ? 'Ovaj kafić ste već posjetili, nalazi se u Kafićima.' : '';
+  });
+
+  bindCityField($('#wf'), 'w-city');
+  $('#wf').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = nameInput.value.trim();
+    if (!name) { $('#w-error').textContent = 'Upišite naziv kafića.'; nameInput.focus(); return; }
+    const data = { name, city: canonicalCity($('#w-city').value) || $('#w-city').value.trim(), note: $('#w-note').value.trim() };
+    try {
+      if (editing) await state.db.updateWish(editing.id, data);
+      else await state.db.createWish(data);
+      await refresh();
+      toast(editing ? 'Spremljeno' : 'Dodano na listu želja');
+      location.hash = '#/wishes';
+    } catch (err) {
+      $('#w-error').textContent = err.message;
+    }
+  });
+
+  $('#w-del')?.addEventListener('click', async () => {
+    if (!(await askConfirm(`Maknuti „${editing.name}” s liste želja?`, { ok: 'Makni', danger: true }))) return;
+    try {
+      await state.db.deleteWish(editing.id);
+      await refresh();
+      toast('Maknuto s liste želja');
+      location.hash = '#/wishes';
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+// ---------------------------------------------------------------------
+//  Ekran: novčanik
+// ---------------------------------------------------------------------
+/** Statistika jednog profila (key = 'zaja' | 'marijana' | 'zajedno'). */
+function profileStats(key) {
+  const visits = state.visits.filter((v) => whoOf(v) === key);
+  const entries = moneyEntries(state.visits, state.expenses).filter((e) => e.who === key);
+  const today = todayISO();
+  const counts = new Map();
+  for (const v of visits) counts.set(v.place_id, (counts.get(v.place_id) || 0) + 1);
+  let favId = null;
+  for (const [id, n] of counts) if (!favId || n > counts.get(favId)) favId = id;
+  return {
+    visits,
+    entries,
+    visitCount: visits.length,
+    placeCount: counts.size,
+    avgGiven: mean(visits.map(overallOf)),
+    favPlace: favId ? placeById(favId) : null,
+    favCount: favId ? counts.get(favId) : 0,
+    money: totals(entries, today),
+  };
+}
+
+function profileCard(key, wide = false) {
+  const st = profileStats(key);
+  return `
+    <a class="prof-card ${wide ? 'wide' : ''} pc-${esc(key)}" href="#/profile/${esc(key)}">
+      <span class="prof-label">${esc(whoName(key))}</span>
+      <b class="prof-big">${st.visitCount}<small>${st.visitCount % 10 === 1 && st.visitCount % 100 !== 11 ? 'posjet' : 'posjeta'}</small></b>
+      <span class="prof-line">Ovaj mjesec ${esc(fmtEur(st.money.month))}</span>
+      <span class="prof-photo">${avatar(key, wide ? 'lg' : 'xl')}</span>
+    </a>`;
+}
+
+function viewProfiles() {
+  const all = moneyEntries(state.visits, state.expenses);
+  const t = totals(all, todayISO());
+  view.innerHTML = `
+    <h1 class="page-title">Profil</h1>
+    <div class="prof-grid">
+      ${PROFILES.map((p) => profileCard(p.key)).join('')}
+      ${profileCard(JOINT.key, true)}
+    </div>
+    <section class="cat-card all-sum">
+      <h2 class="section-title">Sve skupa</h2>
+      <div class="sum-grid">
+        <div><span>Ovaj tjedan</span><b>${esc(fmtEur(t.week))}</b></div>
+        <div><span>Ovaj mjesec</span><b>${esc(fmtEur(t.month))}</b></div>
+        <div><span>Ova godina</span><b>${esc(fmtEur(t.year))}</b></div>
+      </div>
+      <p class="muted small">Zbroj sva tri profila. Dodir na profil pokazuje detalje.</p>
+    </section>
+    ${memoriesSection()}`;
+}
+
+// ---------------------------------------------------------------------
+//  Uspomene (pregled po mjesecima + PDF)
+// ---------------------------------------------------------------------
+const MEMORY_ORDER = () => (PROFILES.length === 2 ? [PROFILES[0].key, JOINT.key, PROFILES[1].key] : WHO_KEYS);
+
+function monthOf(ym) {
+  return buildMonth({
+    ym, places: state.places, visits: state.visits, expenses: state.expenses,
+    whoKeys: MEMORY_ORDER(), whoOf, scoreOf: overallOf,
+  });
+}
+
+function memoriesSection() {
+  const sums = monthSummaries(state.visits, state.expenses);
+  const keys = [...sums.keys()];
+  return `
+    <section class="memories">
+      <h2 class="section-title">Uspomene</h2>
+      ${keys.length ? `
+      <ul class="spend-list short-list ${keys.length > 3 ? 'collapsed' : ''}" id="pl-months">
+        ${lazyItems('pl-months', keys, (ym) => {
+          const mo = sums.get(ym);
+          const sub = [mo.visitCount ? visitsWord(mo.visitCount) : null, mo.placeCount ? placesWord(mo.placeCount) : null, mo.spent ? fmtEur(mo.spent) : null].filter(Boolean).join(' · ');
+          return `
+          <li>
+            <a href="#/memory/${esc(ym)}">
+              <span class="sl-icon memo" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="14.5" rx="2.5"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/></svg></span>
+              <span class="sl-body"><b>${esc(monthLabel(ym))}</b><small>${esc(sub)}</small></span>
+              <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+            </a>
+          </li>`;
+        })}
+      </ul>
+      ${moreBtn('pl-months', keys.length)}
+      <p class="muted small center">Svaki mjesec možete preuzeti kao PDF.</p>`
+      : `<p class="muted center pad">Kad upišete prvi posjet, ovdje će se skupljati vaši mjeseci.</p>`}
+    </section>`;
+}
+
+const shortDate = (iso) => { const [, m, d] = iso.split('-').map(Number); return `${d}. ${m}.`; };
+
+function viewMemory(ym) {
+  if (!isMonthKey(ym)) { location.hash = '#/profile'; return; }
+  const mo = monthOf(ym);
+  const keys = monthKeys(state.visits, state.expenses);
+  const older = keys.find((k) => k < ym);
+  const newer = [...keys].reverse().find((k) => k > ym);
+  const ICON_L = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>';
+  const ICON_R = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>';
+  const catLine = (r) => CATEGORIES.filter((c) => r[c.key]).map((c) => `${c.label} ${r[c.key]}`).join(' · ');
+
+  view.innerHTML = `
+    <a class="back" href="#/profile">${ICON_L}Profil</a>
+    <section class="memo-hero">
+      ${older ? `<a class="memo-nav" href="#/memory/${esc(older)}" aria-label="Prethodni mjesec">${ICON_L}</a>` : '<span class="memo-nav off" aria-hidden="true"></span>'}
+      <div class="memo-title">
+        <span>Uspomene</span>
+        <h1>${esc(mo.label)}</h1>
+      </div>
+      ${newer ? `<a class="memo-nav" href="#/memory/${esc(newer)}" aria-label="Sljedeći mjesec">${ICON_R}</a>` : '<span class="memo-nav off" aria-hidden="true"></span>'}
+    </section>
+
+    ${mo.empty ? `<p class="muted center pad">U ovom mjesecu nema upisanih posjeta ni troškova.</p>` : `
+    <div class="stat-grid">
+      <div><b>${mo.visitCount}</b><span>${mo.visitCount % 10 === 1 && mo.visitCount % 100 !== 11 ? 'posjet' : 'posjeta'}</span></div>
+      <div><b>${mo.placeCount}</b><span>${mo.placeCount === 1 ? 'kafić' : 'kafića'}</span></div>
+      <div><b>${mo.newPlaces.length}</b><span>${mo.newPlaces.length === 1 ? 'novi kafić' : 'novih kafića'}</span></div>
+      <div><b>${esc(fmtEur(mo.spent))}</b><span>potrošeno</span></div>
+    </div>
+
+    ${mo.best ? `
+    <a class="memo-best" href="#/place/${esc(mo.best.place_id)}">
+      <span class="mb-label">Kafić mjeseca</span>
+      <b class="mb-name">${esc(mo.best.name)}</b>
+      <span class="mb-meta">${esc([mo.best.city, shortDate(mo.best.date), whoShort(mo.best.who)].filter(Boolean).join(' · '))}</span>
+      <b class="mb-score">${fmt(mo.best.score)}</b>
+    </a>` : ''}
+
+    ${mo.cities.length ? `
+    <div class="memo-chips">
+      ${mo.cities.map((c) => `<span class="tag">${esc(c.city)}${c.n > 1 ? ` <b>×${c.n}</b>` : ''}</span>`).join('')}
+    </div>` : ''}
+
+    ${mo.groups.map((g) => `
+    <section class="memo-group mg-${esc(g.key)}">
+      <div class="mg-head">
+        <h2>${esc(whoShort(g.key))}</h2>
+        <span class="muted small">${esc([g.count ? visitsWord(g.count) : null, g.spent ? fmtEur(g.spent) : null].filter(Boolean).join(' · ') || '–')}</span>
+      </div>
+      ${g.items.length ? `
+      <ul class="spend-list">
+        ${g.items.map((it) => `
+          <li>
+            <a href="#/place/${esc(it.place_id)}">
+              <span class="memo-date">${esc(shortDate(it.date))}</span>
+              <span class="sl-body"><b>${esc(it.name)}</b><small>${esc([it.city, catLine(it.ratings)].filter(Boolean).join(' · '))}</small></span>
+              <span class="memo-right"><b>${fmt(it.score)}</b>${it.amount ? `<small>${esc(fmtEur(it.amount))}</small>` : ''}</span>
+            </a>
+          </li>`).join('')}
+      </ul>` : `<p class="muted small mg-empty">Ovaj mjesec bez posjeta.</p>`}
+    </section>`).join('')}
+
+    ${mo.extras.length ? `
+    <section class="memo-group mg-extra">
+      <div class="mg-head"><h2>Ostali troškovi</h2><span class="muted small">${esc(fmtEur(Math.round(mo.extras.reduce((a, e) => a + e.amount, 0) * 100) / 100))}</span></div>
+      <ul class="spend-list">
+        ${mo.extras.map((e) => `
+          <li>
+            <a href="#/expense/${esc(e.id)}">
+              <span class="memo-date">${esc(shortDate(e.date))}</span>
+              <span class="sl-body"><b>${esc(e.note || e.place || 'Trošak')}</b><small>${esc([e.note && e.place ? e.place : null, whoShort(e.who)].filter(Boolean).join(' · '))}</small></span>
+              <span class="memo-right"><b>${esc(fmtEur(e.amount))}</b></span>
+            </a>
+          </li>`).join('')}
+      </ul>
+    </section>` : ''}
+
+    <button type="button" class="btn primary block memo-pdf" id="memo-pdf">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg>Preuzmi PDF
+    </button>
+    <p class="muted small center">${esc(mo.label)} kao PDF – za uspomenu, s popisom svih posjeta.</p>`}`;
+
+  const btn = $('#memo-pdf');
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const label = btn.innerHTML;
+    btn.textContent = 'Izrađujem PDF…';
+    try {
+      const { monthPdf, savePdf } = await import('./pdf.js');
+      const blob = await monthPdf(monthOf(ym), {
+        subtitle: PROFILES.map((p) => p.name).join(' i '),
+        whoName: (k) => (k === JOINT.key ? 'Zajedno' : whoName(k)),
+        groupColor: (k) => ({ [JOINT.key]: [159, 140, 77] }[k] || (k === PROFILES[0]?.key ? [67, 49, 15] : [63, 77, 20])),
+        categories: CATEGORIES,
+        fmtScore: fmt,
+        fmtEur,
+        shortDate,
+        visitsWord,
+        madeOn: fmtLong(todayISO()),
+      });
+      const how = await savePdf(blob, `Kavica-${ym}.pdf`);
+      if (how !== 'cancelled') toast('PDF je spreman');
+    } catch (err) {
+      console.error(err);
+      toast('PDF se nije napravio. Pokušajte opet.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = label;
+    }
+  });
+}
+
+/** Prva 3 stavke odmah; ostale se nacrtaju tek na "Prikaži sve" (brže kod puno podataka). */
+const lazyRest = new Map();
+function lazyItems(listId, list, render) {
+  lazyRest.delete(listId);
+  if (list.length > 3) lazyRest.set(listId, () => list.slice(3).map((x) => render(x).replace('<li', '<li class="more"')).join(''));
+  return list.slice(0, 3).map(render).join('');
+}
+
+/** Gumb "Prikaži sve (N)" za popise koji prikazuju samo prva 3. */
+function moreBtn(listId, total) {
+  if (total <= 3) return '';
+  return `<button type="button" class="btn ghost block show-all" data-expand="${listId}" data-total="${total}" aria-expanded="false">Prikaži sve (${total})</button>`;
+}
+function toggleShortList(e) {
+  const btn = e.target.closest('[data-expand]');
+  if (!btn) return;
+  const ul = document.getElementById(btn.dataset.expand);
+  if (!ul) return;
+  const rest = lazyRest.get(ul.id);
+  if (rest) { ul.insertAdjacentHTML('beforeend', rest()); lazyRest.delete(ul.id); }
+  const open = ul.classList.toggle('collapsed') === false;
+  btn.setAttribute('aria-expanded', String(open));
+  btn.textContent = open ? 'Prikaži manje' : `Prikaži sve (${btn.dataset.total})`;
+}
+
+function viewProfile(key) {
+  if (!WHO_KEYS.includes(key)) { location.hash = '#/profile'; return; }
+  const st = profileStats(key);
+  const entries = st.entries;
+  const today = todayISO();
+  const t = st.money;
+  const months = lastMonths(entries, today, 6);
+  const maxMonth = Math.max(...months.map((m) => m.total), 0);
+  const top = byPlace(entries);
+  const avg = avgPerVisit(entries);
+  const recentMoney = entries;
+  const placeName = (id) => placeById(id)?.name;
+  const lastVisits = st.visits;
+
+  view.innerHTML = `
+    <a class="back" href="#/profile">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>Profil
+    </a>
+    <section class="prof-hero pc-${esc(key)}">
+      <span class="prof-photo">${avatar(key, 'lg')}</span>
+      <div>
+        <span class="prof-label">${key === JOINT.key ? 'Zajednički profil' : 'Profil'}</span>
+        <h1>${esc(whoName(key))}</h1>
+      </div>
+    </section>
+
+    <div class="stat-grid">
+      <div><b>${st.visitCount}</b><span>posjeta</span></div>
+      <div><b>${st.placeCount}</b><span>${st.placeCount === 1 ? 'kafić' : 'kafića'}</span></div>
+      <div><b>${fmt(st.avgGiven)}</b><span>prosječna ocjena</span></div>
+      <div class="fav-stat">${st.favPlace
+        ? `<a href="#/place/${esc(st.favPlace.id)}"><b>${esc(st.favPlace.name)}</b><span>najčešće · ${st.favCount}×</span></a>`
+        : '<b>–</b><span>najčešći kafić</span>'}</div>
+    </div>
+
+    <div class="page-head sub">
+      <h2 class="section-title">Novčanik</h2>
+      <a class="btn primary small-btn" href="#/expense-add?who=${encodeURIComponent(key)}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Trošak
+      </a>
+    </div>
+    <section class="wallet-hero pc-${esc(key)}">
+      <span class="wh-label">Danas</span>
+      <b class="wh-big">${esc(fmtEur(t.day))}</b>
+      <div class="wh-grid">
+        <div><span>Ovaj tjedan</span><b>${esc(fmtEur(t.week))}</b></div>
+        <div><span>Ovaj mjesec</span><b>${esc(fmtEur(t.month))}</b></div>
+        <div><span>Ova godina</span><b>${esc(fmtEur(t.year))}</b></div>
+      </div>
+    </section>
+
+    ${entries.length ? `
+    <section class="cat-card">
+      <h2 class="section-title">Zadnjih 6 mjeseci</h2>
+      <div class="month-chart" role="img" aria-label="Potrošnja po mjesecima">
+        ${months.map((m, i) => `
+          <div class="mc-col ${i === months.length - 1 ? 'now' : ''}">
+            <span class="mc-val">${m.total > 0 ? esc(Math.round(m.total)) + ' €' : ''}</span>
+            <span class="mc-bar"><i style="height:${maxMonth ? Math.max(m.total > 0 ? 4 : 0, (m.total / maxMonth) * 100) : 0}%"></i></span>
+            <span class="mc-label">${esc(m.label)}</span>
+          </div>`).join('')}
+      </div>
+      ${avg != null ? `<p class="muted small center">Prosječno po posjetu: <b>${esc(fmtEur(avg))}</b></p>` : ''}
+    </section>
+
+    ${top.length ? `
+    <section class="cat-card">
+      <h2 class="section-title">Gdje najviše troši${key === JOINT.key ? 'te' : ''}</h2>
+      <ul class="top-spend short-list ${top.length > 3 ? 'collapsed' : ''}" id="pl-top">
+        ${lazyItems('pl-top', top, (r) => `
+          <li>
+            <a href="#/place/${esc(r.place_id)}">
+              <span class="ts-name"><b>${esc(placeName(r.place_id) || 'Obrisan kafić')}</b><small>${r.count} ${r.count === 1 ? 'put' : 'puta'} · prosjek ${esc(fmtEur(r.avg))}</small></span>
+              <b class="ts-total">${esc(fmtEur(r.total))}</b>
+            </a>
+          </li>`)}
+      </ul>
+      ${moreBtn('pl-top', top.length)}
+    </section>` : ''}
+
+    <h2 class="section-title">Zadnji troškovi</h2>
+    <ul class="spend-list short-list ${recentMoney.length > 3 ? 'collapsed' : ''}" id="pl-money">
+      ${lazyItems('pl-money', recentMoney, (e) => `
+        <li>
+          <a href="${e.kind === 'visit' ? `#/visit/${esc(e.id)}` : `#/expense/${esc(e.id)}`}">
+            <span class="sl-icon ${e.kind}" aria-hidden="true">${e.kind === 'visit'
+              ? '<svg viewBox="0 0 24 24"><path d="M4 9h12v4.5a4.5 4.5 0 0 1-4.5 4.5h-3A4.5 4.5 0 0 1 4 13.5V9z"/><path d="M16 10h1.5a2.5 2.5 0 0 1 0 5H16"/></svg>'
+              : '<svg viewBox="0 0 24 24"><path d="M5 7h14v12H5z"/><path d="M5 7l2-3h10l2 3M9 11h6"/></svg>'}</span>
+            <span class="sl-body">
+              <b>${esc(e.kind === 'visit' ? (placeName(e.place_id) || 'Posjet') : (e.note || placeName(e.place_id) || 'Trošak'))}</b>
+              <small>${esc(relDate(e.date))}${e.kind === 'visit' ? ' · posjet' : (e.note && placeName(e.place_id) ? ' · ' + placeName(e.place_id) : '')}</small>
+            </span>
+            <b class="sl-amount">${esc(fmtEur(e.amount))}</b>
+          </a>
+        </li>`)}
+    </ul>
+    ${moreBtn('pl-money', recentMoney.length)}` : `<p class="muted center pad">Još nema troškova na ovom profilu.</p>`}
+
+    ${lastVisits.length ? `
+    <h2 class="section-title">Zadnji posjeti</h2>
+    <ul class="spend-list short-list ${lastVisits.length > 3 ? 'collapsed' : ''}" id="pl-visits">
+      ${lazyItems('pl-visits', lastVisits, (v) => `
+        <li>
+          <a href="#/place/${esc(v.place_id)}">
+            <span class="sl-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3 6.1 20.6l1.3-6.6L2.5 9.4l6.6-.8z"/></svg></span>
+            <span class="sl-body"><b>${esc(placeName(v.place_id) || 'Kafić')}</b><small>${esc(relDate(v.visit_date))}</small></span>
+            <b class="sl-amount">${fmt(overallOf(v))}</b>
+          </a>
+        </li>`)}
+    </ul>
+    ${moreBtn('pl-visits', lastVisits.length)}` : ''}`;
+}
+
+function viewExpenseForm({ expenseId, placeId, who }) {
+  const editing = expenseId ? state.expenses.find((x) => x.id === expenseId) : null;
+  if (expenseId && !editing) {
+    view.innerHTML = `<div class="empty"><p>Taj trošak više ne postoji.</p><a class="btn primary" href="#/profile">Natrag</a></div>`;
+    return;
+  }
+  let date = editing?.spent_on || todayISO();
+  const preset = placeById(editing?.place_id || placeId || '');
+  const startWho = editing ? whoOf(editing) : WHO_KEYS.includes(who) ? who : JOINT.key;
+  const backTo = `#/profile/${startWho}`;
+
+  view.innerHTML = `
+    ${formHeader(editing ? 'Uredi trošak' : 'Novi trošak', backTo)}
+    <form id="ef" class="form" novalidate>
+      <span class="label-text">Tko je potrošio?</span>
+      ${whoPicker(startWho, 'e-who')}
+      <label for="e-amount">Iznos</label>
+      <div class="money-input big">
+        <input id="e-amount" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${esc(amountInputValue(editing?.amount))}" required>
+        <span aria-hidden="true">€</span>
+      </div>
+      <label for="e-note">Što je bilo</label>
+      <input id="e-note" autocomplete="off" autocapitalize="sentences" maxlength="80" placeholder="Npr. kava za van" value="${esc(editing?.note || '')}">
+      <label for="e-place">Kafić <span class="opt">neobavezno</span></label>
+      <select id="e-place">
+        <option value="">Bez kafića</option>
+        ${[...state.places].sort((a, b) => a.name.localeCompare(b.name, 'hr')).map((p) => `<option value="${esc(p.id)}" ${preset?.id === p.id ? 'selected' : ''}>${esc(p.name)}${p.city ? ' – ' + esc(p.city) : ''}</option>`).join('')}
+      </select>
+      <span class="label-text">Datum</span>
+      <button type="button" class="date-field" id="e-date">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
+        <span id="e-date-text"></span>
+      </button>
+      <p class="hint-line">Za posjete iznos upisujete u obrascu posjeta. Ovdje idu troškovi bez posjeta, npr. kava za van.</p>
+      <p class="form-error" id="e-error" role="alert"></p>
+      ${editing ? '<button class="btn ghost danger block" type="button" id="e-del">Obriši trošak</button>' : ''}
+      <div class="save-bar">
+        <button class="btn primary block" type="submit">Spremi</button>
+      </div>
+    </form>`;
+
+  const getWho = bindWhoPicker($('#ef'), 'e-who', startWho);
+  bindMoneyField($('#e-amount'));
+  const paintDate = () => {
+    const rel = relDate(date);
+    $('#e-date-text').innerHTML = `${esc(fmtLong(date))}${rel === 'danas' || rel === 'jučer' ? ` <small>${rel}</small>` : ''}`;
+  };
+  paintDate();
+  $('#e-date').addEventListener('click', () => openCalendar({ value: date, onPick: (iso) => { date = iso; paintDate(); } }));
+
+  $('#ef').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = $('#e-error');
+    const amount = parseAmount($('#e-amount').value);
+    if (amount == null || amount <= 0) { err.textContent = 'Upišite iznos, npr. 3,20'; $('#e-amount').focus(); return; }
+    if (Number.isNaN(amount)) { err.textContent = 'Iznos upišite kao broj, npr. 3,20'; $('#e-amount').focus(); return; }
+    const data = { amount, spent_on: date, note: $('#e-note').value.trim(), place_id: $('#e-place').value || null, who: getWho() };
+    try {
+      if (editing) await state.db.updateExpense(editing.id, data);
+      else await state.db.createExpense(data);
+      await refresh();
+      toast('Spremljeno');
+      location.hash = `#/profile/${data.who}`;
+    } catch (ex) {
+      err.textContent = ex.message;
+    }
+  });
+
+  $('#e-del')?.addEventListener('click', async () => {
+    if (!(await askConfirm(`Obrisati trošak od ${fmtEur(editing.amount)}?`, { ok: 'Obriši', danger: true }))) return;
+    try {
+      await state.db.deleteExpense(editing.id);
+      await refresh();
+      toast('Trošak je obrisan');
+      location.hash = backTo;
+    } catch (ex) {
+      toast(ex.message, 'error');
+    }
+  });
 }
 
 // ---------------------------------------------------------------------
@@ -941,6 +1970,9 @@ async function start() {
 
 async function boot() {
   document.title = APP_NAME;
+
+  // "Prikaži sve" na skraćenim popisima (profil)
+  view.addEventListener('click', toggleShortList);
 
   // srce (favorit) bilo gdje u aplikaciji
   view.addEventListener('click', (e) => {

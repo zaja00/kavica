@@ -42,6 +42,43 @@ export function placeRow(p) {
   };
 }
 
+const cleanStr = (v, max) => {
+  const t = (v ?? '').toString().trim();
+  return t ? t.slice(0, max) : null;
+};
+/** Iznos u eurima: broj s 2 decimale ili null. */
+const cleanAmount = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v * 100) / 100 : null);
+/** "tko je bio": samo mala slova (ključ iz config.js), inače "zajedno". */
+const cleanWho = (v) => (typeof v === 'string' && /^[a-z]{1,20}$/.test(v) ? v : 'zajedno');
+
+/** Stupci za posjet. */
+export function visitRow(v) {
+  return {
+    visit_date: v.visit_date,
+    ratings: v.ratings || {},
+    amount: cleanAmount(v.amount),
+    who: cleanWho(v.who),
+  };
+}
+/** Stupci za želju. */
+export function wishRow(w) {
+  return {
+    name: cleanStr(w.name, 120) || 'Bez imena',
+    city: cleanStr(w.city, 80),
+    note: cleanStr(w.note, 300),
+  };
+}
+/** Stupci za trošak. */
+export function expenseRow(e) {
+  return {
+    spent_on: e.spent_on,
+    amount: cleanAmount(e.amount),
+    note: cleanStr(e.note, 200),
+    place_id: e.place_id || null,
+    who: cleanWho(e.who),
+  };
+}
+
 /** Prijevod grešaka na razumljiv hrvatski. */
 export function friendlyError(error) {
   const msg = (error && (error.message || error.error_description || error.msg)) || String(error || '');
@@ -111,14 +148,21 @@ async function createSupabaseDb() {
           if (!data || data.length < PAGE) return rows;
         }
       };
-      const [places, visits] = await Promise.all([
+      const [places, visits, wishes, expenses] = await Promise.all([
         readAll(() => sb.from('places').select('*').order('name').order('id')),
         readAll(() => sb.from('visits').select('*')
           .order('visit_date', { ascending: false })
           .order('created_at', { ascending: false })
           .order('id')),
+        readAll(() => sb.from('wishes').select('*').order('position').order('created_at').order('id')),
+        readAll(() => sb.from('expenses').select('*')
+          .order('spent_on', { ascending: false })
+          .order('created_at', { ascending: false })
+          .order('id')),
       ]);
-      return { places, visits };
+      // iznosi iz baze dođu kao broj; za svaki slučaj pretvori i tekst u broj
+      const num = (r) => { if (r.amount != null) r.amount = Number(r.amount); return r; };
+      return { places, visits: visits.map(num), wishes, expenses: expenses.map(num) };
     },
 
     /**
@@ -131,6 +175,8 @@ async function createSupabaseDb() {
         .channel('kavica-changes')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'places' }, () => cb())
         .on('postgres_changes', { event: '*', schema: 'public', table: 'visits' }, () => cb())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'wishes' }, () => cb())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, () => cb())
         .subscribe();
       const timer = setInterval(() => {
         if (!document.hidden) cb();
@@ -160,7 +206,7 @@ async function createSupabaseDb() {
       fail(error);
     },
     async deletePlace(id) {
-      // posjeti se brišu sami (on delete cascade u bazi)
+      // posjeti se brišu sami (on delete cascade), troškovi ostaju bez kafića (on delete set null)
       const { error } = await sb.from('places').delete().eq('id', id);
       fail(error);
     },
@@ -169,7 +215,7 @@ async function createSupabaseDb() {
     async createVisit(v) {
       const { data, error } = await sb
         .from('visits')
-        .insert({ place_id: v.place_id, visit_date: v.visit_date, ratings: v.ratings })
+        .insert({ place_id: v.place_id, ...visitRow(v) })
         .select()
         .single();
       fail(error);
@@ -178,12 +224,53 @@ async function createSupabaseDb() {
     async updateVisit(id, v) {
       const { error } = await sb
         .from('visits')
-        .update({ visit_date: v.visit_date, ratings: v.ratings })
+        .update({ place_id: v.place_id, ...visitRow(v) })
         .eq('id', id);
       fail(error);
     },
     async deleteVisit(visit) {
       const { error } = await sb.from('visits').delete().eq('id', visit.id);
+      fail(error);
+    },
+
+    // ---- lista želja ----
+    async createWish(w) {
+      // nova želja ide na dno liste
+      const { data: last, error: e1 } = await sb.from('wishes').select('position')
+        .order('position', { ascending: false }).range(0, 0);
+      fail(e1);
+      const position = (last?.[0]?.position || 0) + 1;
+      const { data, error } = await sb.from('wishes').insert({ ...wishRow(w), position }).select().single();
+      fail(error);
+      return data;
+    },
+    async updateWish(id, w) {
+      const { error } = await sb.from('wishes').update(wishRow(w)).eq('id', id);
+      fail(error);
+    },
+    async deleteWish(id) {
+      const { error } = await sb.from('wishes').delete().eq('id', id);
+      fail(error);
+    },
+    /** ids = novi redoslijed (prvi = 1.) */
+    async reorderWishes(ids) {
+      const results = await Promise.all(ids.map((id, i) =>
+        sb.from('wishes').update({ position: i + 1 }).eq('id', id)));
+      for (const r of results) fail(r.error);
+    },
+
+    // ---- troškovi ----
+    async createExpense(e) {
+      const { data, error } = await sb.from('expenses').insert(expenseRow(e)).select().single();
+      fail(error);
+      return data;
+    },
+    async updateExpense(id, e) {
+      const { error } = await sb.from('expenses').update(expenseRow(e)).eq('id', id);
+      fail(error);
+    },
+    async deleteExpense(id) {
+      const { error } = await sb.from('expenses').delete().eq('id', id);
       fail(error);
     },
   };

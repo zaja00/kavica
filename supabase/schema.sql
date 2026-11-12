@@ -4,6 +4,7 @@
 --  Kako se koristi: Supabase -> SQL Editor -> New query -> zalijepi
 --  CIJELU ovu datoteku -> Run.
 --  Sigurno je pokrenuti je i više puta (ništa se ne briše).
+--  Verzija 2: + iznos i "tko je bio" uz posjet, lista želja, troškovi.
 -- =====================================================================
 
 
@@ -76,8 +77,61 @@ $$;
 alter table public.visits drop constraint if exists visits_ratings_ok;
 alter table public.visits add  constraint visits_ratings_ok check (public.kavica_valid_ratings(ratings));
 
+-- verzija 2: koliko ste potrošili i tko je bio (postojeći posjeti = "zajedno")
+alter table public.visits add column if not exists amount numeric(9,2);
+alter table public.visits add column if not exists who    text not null default 'zajedno';
+alter table public.visits drop constraint if exists visits_amount_ok;
+alter table public.visits add  constraint visits_amount_ok check (amount is null or amount between 0 and 1000000);
+alter table public.visits drop constraint if exists visits_who_ok;
+alter table public.visits add  constraint visits_who_ok    check (who ~ '^[a-z]{1,20}$');
+
 create index if not exists visits_place_idx on public.visits (place_id);
 create index if not exists visits_date_idx  on public.visits (visit_date desc);
+
+
+-- ---------------------------------------------------------------------
+--  2b) LISTA ŽELJA (kafići koje želite posjetiti; position 1 = prvi)
+-- ---------------------------------------------------------------------
+create table if not exists public.wishes (
+  id         uuid primary key default gen_random_uuid(),
+  name       text not null,
+  city       text,
+  note       text,
+  position   integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+alter table public.wishes drop constraint if exists wishes_name_len;
+alter table public.wishes add  constraint wishes_name_len check (char_length(name) between 1 and 120);
+alter table public.wishes drop constraint if exists wishes_city_len;
+alter table public.wishes add  constraint wishes_city_len check (city is null or char_length(city) <= 80);
+alter table public.wishes drop constraint if exists wishes_note_len;
+alter table public.wishes add  constraint wishes_note_len check (note is null or char_length(note) <= 300);
+create index if not exists wishes_position_idx on public.wishes (position);
+
+
+-- ---------------------------------------------------------------------
+--  2c) TROŠKOVI bez posjeta (npr. kava za van). Ako se kafić obriše,
+--      trošak ostaje, samo više nije vezan uz kafić.
+-- ---------------------------------------------------------------------
+create table if not exists public.expenses (
+  id         uuid primary key default gen_random_uuid(),
+  spent_on   date not null default current_date,
+  amount     numeric(9,2) not null,
+  note       text,
+  place_id   uuid references public.places(id) on delete set null,
+  who        text not null default 'zajedno',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+alter table public.expenses drop constraint if exists expenses_amount_ok;
+alter table public.expenses add  constraint expenses_amount_ok check (amount > 0 and amount <= 1000000);
+alter table public.expenses drop constraint if exists expenses_note_len;
+alter table public.expenses add  constraint expenses_note_len  check (note is null or char_length(note) <= 200);
+alter table public.expenses drop constraint if exists expenses_who_ok;
+alter table public.expenses add  constraint expenses_who_ok    check (who ~ '^[a-z]{1,20}$');
+create index if not exists expenses_date_idx  on public.expenses (spent_on desc);
+create index if not exists expenses_place_idx on public.expenses (place_id);
 
 
 -- ---------------------------------------------------------------------
@@ -102,19 +156,33 @@ drop trigger if exists visits_touch on public.visits;
 create trigger visits_touch before update on public.visits
   for each row execute function public.kavica_touch();
 
+drop trigger if exists wishes_touch on public.wishes;
+create trigger wishes_touch before update on public.wishes
+  for each row execute function public.kavica_touch();
+
+drop trigger if exists expenses_touch on public.expenses;
+create trigger expenses_touch before update on public.expenses
+  for each row execute function public.kavica_touch();
+
 
 -- ---------------------------------------------------------------------
 --  4) SIGURNOST
 --     Bez prijave se ne vidi i ne može mijenjati NIŠTA.
 --     Prijavljeni (vaš zajednički račun) smije sve.
 -- ---------------------------------------------------------------------
-alter table public.places enable row level security;
-alter table public.visits enable row level security;
+alter table public.places   enable row level security;
+alter table public.visits   enable row level security;
+alter table public.wishes   enable row level security;
+alter table public.expenses enable row level security;
 
-revoke all on public.places from anon;
-revoke all on public.visits from anon;
-grant select, insert, update, delete on public.places to authenticated;
-grant select, insert, update, delete on public.visits to authenticated;
+revoke all on public.places   from anon;
+revoke all on public.visits   from anon;
+revoke all on public.wishes   from anon;
+revoke all on public.expenses from anon;
+grant select, insert, update, delete on public.places   to authenticated;
+grant select, insert, update, delete on public.visits   to authenticated;
+grant select, insert, update, delete on public.wishes   to authenticated;
+grant select, insert, update, delete on public.expenses to authenticated;
 
 drop policy if exists "kavica: prijavljeni sve" on public.places;
 create policy "kavica: prijavljeni sve" on public.places
@@ -122,6 +190,14 @@ create policy "kavica: prijavljeni sve" on public.places
 
 drop policy if exists "kavica: prijavljeni sve" on public.visits;
 create policy "kavica: prijavljeni sve" on public.visits
+  for all to authenticated using (true) with check (true);
+
+drop policy if exists "kavica: prijavljeni sve" on public.wishes;
+create policy "kavica: prijavljeni sve" on public.wishes
+  for all to authenticated using (true) with check (true);
+
+drop policy if exists "kavica: prijavljeni sve" on public.expenses;
+create policy "kavica: prijavljeni sve" on public.expenses
   for all to authenticated using (true) with check (true);
 
 
@@ -144,6 +220,9 @@ begin
 end;
 $$;
 
+-- funkciju smije koristiti samo baza (okidač), ne i netko izvana
+revoke execute on function public.kavica_only_one_user() from public, anon, authenticated;
+
 drop trigger if exists kavica_only_one_user on auth.users;
 create trigger kavica_only_one_user before insert on auth.users
   for each row execute function public.kavica_only_one_user();
@@ -154,23 +233,24 @@ create trigger kavica_only_one_user before insert on auth.users
 --     Kad jedno od vas spremi promjenu, drugome se pojavi odmah.
 -- ---------------------------------------------------------------------
 do $$
+declare
+  t text;
 begin
   if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
-    if not exists (select 1 from pg_publication_tables
-                   where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'places') then
-      alter publication supabase_realtime add table public.places;
-    end if;
-    if not exists (select 1 from pg_publication_tables
-                   where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'visits') then
-      alter publication supabase_realtime add table public.visits;
-    end if;
+    foreach t in array array['places', 'visits', 'wishes', 'expenses'] loop
+      if not exists (select 1 from pg_publication_tables
+                     where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
+        execute format('alter publication supabase_realtime add table public.%I', t);
+      end if;
+    end loop;
   end if;
 end;
 $$;
 
 
 -- ---------------------------------------------------------------------
---  Gotovo. Provjera: ova naredba treba vratiti places i visits.
+--  Gotovo. Provjera: ova naredba treba vratiti 4 tablice:
+--  expenses, places, visits, wishes.
 -- ---------------------------------------------------------------------
 select tablename as "tablice za sinkronizaciju"
 from pg_publication_tables

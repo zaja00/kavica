@@ -5,7 +5,7 @@
 //  fotke uvijek idu direktno na mrežu).
 //  Kad mijenjaš datoteke, povećaj VERSION da se stara spremljena verzija makne.
 // =====================================================================
-const VERSION = 'kavica-v5';
+const VERSION = 'kavica-v6';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -23,11 +23,18 @@ self.addEventListener('install', (event) => {
         'js/ui.js',
         'js/calendar.js',
         'js/location.js',
+        'js/money.js',
+        'js/hrmap.js',
+        'js/counties.js',
+        'js/memories.js',
+        'js/pdf.js',
         'manifest.webmanifest',
         'icons/cat-cream.png',
         'icons/cat-cream-small.png',
         'icons/cat-brown.png',
       ]).catch(() => {})
+      // PDF alat i fontovi (oko 0,4 MB) spremaju se tek kad se prvi put napravi PDF
+
     )
   );
 });

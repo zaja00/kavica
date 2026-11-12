@@ -48,5 +48,15 @@ export const FEATURES = [
 export const CALENDAR_FIRST_YEAR = 2026;
 export const CALENDAR_LAST_YEAR = 2035;
 
+// --- 6) Profili (nisu prijava, samo "tko je bio") --------------------
+// photo: putanja do slike, npr. 'icons/zaja.png' (najljepše: izrezana
+// osoba na prozirnoj pozadini, PNG). null = prikaže se početno slovo.
+// `key` nikad ne mijenjaj kad već imate posjete, samo `name`/`photo`.
+export const PROFILES = [
+  { key: 'zaja',     name: 'Žaja',     photo: null },
+  { key: 'marijana', name: 'Marijana', photo: null },
+];
+export const JOINT = { key: 'zajedno', name: 'Zajednički' };
+
 // Najveća ocjena (zvjezdice)
 export const MAX_STARS = 5;
