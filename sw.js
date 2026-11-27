@@ -5,7 +5,7 @@
 //  fotke uvijek idu direktno na mrežu).
 //  Kad mijenjaš datoteke, povećaj VERSION da se stara spremljena verzija makne.
 // =====================================================================
-const VERSION = 'kavica-v6';
+const VERSION = 'kavica-v7';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -25,6 +25,7 @@ self.addEventListener('install', (event) => {
         'js/location.js',
         'js/money.js',
         'js/hrmap.js',
+        'js/dalmacija.js',
         'js/counties.js',
         'js/memories.js',
         'js/pdf.js',

@@ -38,11 +38,11 @@ TOKEN=$(jq -r '.access_token // empty' "$WORK/token.json")
 
 # ---- 2) preuzmi tablicu u dijelovima po 1000 redova ------------------
 fetch_all() {
-  local table="$1" offset=0 page=1000 n
+  local table="$1" pk="${2:-id}" offset=0 page=1000 n
   echo '[]' > "$WORK/$table.json"
   while :; do
     HTTP=$(curl -sS -o "$WORK/part.json" -w '%{http_code}' \
-      "$URL/rest/v1/$table?select=*&order=created_at.asc,id.asc&limit=$page&offset=$offset" \
+      "$URL/rest/v1/$table?select=*&order=created_at.asc,$pk.asc&limit=$page&offset=$offset" \
       -H "apikey: $SUPABASE_ANON_KEY" -H "Authorization: Bearer $TOKEN")
     if [ "$HTTP" != "200" ]; then
       echo "::error::Čitanje tablice $table nije uspjelo (HTTP $HTTP)."
@@ -61,6 +61,8 @@ fetch_all places
 fetch_all visits
 fetch_all wishes
 fetch_all expenses
+fetch_all people key
+fetch_all groups key
 
 # ---- 3) spremi --------------------------------------------------------
 NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -69,7 +71,9 @@ mkdir -p "$OUT"
 jq -n --arg at "$NOW" \
   --slurpfile places "$WORK/places.json" --slurpfile visits "$WORK/visits.json" \
   --slurpfile wishes "$WORK/wishes.json" --slurpfile expenses "$WORK/expenses.json" \
-  '{aplikacija: "kavica", verzija: 2, spremljeno: $at,
+  --slurpfile people "$WORK/people.json" --slurpfile groups "$WORK/groups.json" \
+  '{aplikacija: "kavica", verzija: 3, spremljeno: $at,
+    people: $people[0], groups: $groups[0],
     places: $places[0], visits: $visits[0], wishes: $wishes[0], expenses: $expenses[0]}' \
   > "$WORK/kopija.json"
 
@@ -77,6 +81,7 @@ NP=$(jq '.places | length' "$WORK/kopija.json")
 NV=$(jq '.visits | length' "$WORK/kopija.json")
 NW=$(jq '.wishes | length' "$WORK/kopija.json")
 NE=$(jq '.expenses | length' "$WORK/kopija.json")
+NO=$(jq '.people | length' "$WORK/kopija.json")
 
 # Zaštita: ako je baza odjednom prazna, a zadnja kopija nije, NE prepisuj zadnju
 # (da se dobra kopija ne zamijeni praznom nakon slučajnog brisanja).
@@ -92,7 +97,7 @@ fi
 
 cp "$WORK/kopija.json" "$OUT/$DAY.json"
 cp "$WORK/kopija.json" "$OUT/zadnja.json"
-echo "$NOW · kafića: $NP · posjeta: $NV · želja: $NW · troškova: $NE" > "$OUT/zadnje-pokretanje.txt"
+echo "$NOW · osoba: $NO · kafića: $NP · posjeta: $NV · želja: $NW · troškova: $NE" > "$OUT/zadnje-pokretanje.txt"
 
 # čuvaj zadnjih 60 dnevnih kopija (oko pola godine uz 2 kopije tjedno)
 ls -1 "$OUT"/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].json 2>/dev/null | sort | head -n -60 | xargs -r rm -f

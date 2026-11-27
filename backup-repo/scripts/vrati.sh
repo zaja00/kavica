@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =====================================================================
 #  KAVICA – vraćanje kopije
-#  Vrati kafiće, posjete, želje i troškove iz JSON kopije u bazu.
+#  Vrati osobe, zajedničke profile, kafiće, posjete, želje i troškove iz JSON kopije u bazu.
 #  (Starije kopije bez želja i troškova isto rade.)
 #  - Ono što postoji u kopiji, a nema ga u bazi -> ponovno se doda.
 #  - Ono što postoji i u bazi -> vrati se na stanje iz kopije.
@@ -31,12 +31,12 @@ TOKEN=$(jq -r '.access_token // empty' "$WORK/token.json")
 [ -n "$TOKEN" ] || { echo "::error::Supabase nije vratio token."; exit 1; }
 
 upsert() {
-  local table="$1" total i=0 batch=500
+  local table="$1" pk="${2:-id}" total i=0 batch=500
   total=$(jq ".$table // [] | length" "$FILE")
   while [ "$i" -lt "$total" ]; do
     jq ".$table[$i:$((i + batch))]" "$FILE" > "$WORK/batch.json"
     HTTP=$(curl -sS -o "$WORK/resp.json" -w '%{http_code}' -X POST \
-      "$URL/rest/v1/$table?on_conflict=id" \
+      "$URL/rest/v1/$table?on_conflict=$pk" \
       -H "apikey: $SUPABASE_ANON_KEY" -H "Authorization: Bearer $TOKEN" \
       -H "Content-Type: application/json" \
       -H "Prefer: resolution=merge-duplicates,return=minimal" \
@@ -50,7 +50,9 @@ upsert() {
   echo "$table: vraćeno $total redova"
 }
 
-# prvo kafići, pa ostalo (posjet i trošak trebaju svoj kafić)
+# prvo osobe i kafići, pa ostalo (posjet i trošak trebaju svoj kafić)
+upsert people key
+upsert groups key
 upsert places
 upsert visits
 upsert wishes

@@ -4,13 +4,13 @@
 //          uredi kafić, rang lista.
 // =====================================================================
 import { createDb, isDemo } from './db.js';
-import { APP_NAME, CATEGORIES, FEATURES, PROFILES, JOINT } from './config.js';
+import { APP_NAME, CATEGORIES, FEATURES } from './config.js';
 import { placeStats, visitOverall, fmt, tier, mean } from './score.js';
-import { esc, starsDisplay, starsInput, toast, debounce, askConfirm } from './ui.js';
+import { esc, starsDisplay, starsInput, toast, debounce, askConfirm, askText } from './ui.js';
 import { mapsLink, locationSummary, locationFieldHTML, bindLocationField, locationChanged } from './location.js';
 import { openCalendar, fmtLong, todayISO } from './calendar.js';
-import { COUNTIES, MAP_W, MAP_H } from './hrmap.js';
-import { countyOfPlace, countyName, suggestCities, canonicalCity, norm } from './counties.js';
+import { REGIONS, MACROS, DAL_W, DAL_H, MACRO_OF_COUNTY, ISLAND_CITIES, regionOfPoint } from './dalmacija.js';
+import { countyOfPlace, countyOfCity, countyName, suggestCities, canonicalCity, norm } from './counties.js';
 import { parseAmount, fmtEur, amountInputValue, moneyEntries, totals, lastMonths, byPlace, avgPerVisit } from './money.js';
 import { buildMonth, monthKeys, monthSummaries, monthLabel, isMonthKey } from './memories.js';
 
@@ -24,53 +24,297 @@ const featureLabel = (key) => FEATURES.find((f) => f.key === key)?.label;
 /** samo značajke koje postoje u config.js, u njihovom redoslijedu */
 const featuresOf = (place) => FEATURE_KEYS.filter((k) => (place.tags || []).includes(k));
 
-// ---- profili ("tko je bio") ----
-const WHO_ALL = [...PROFILES, JOINT];
-const WHO_KEYS = WHO_ALL.map((w) => w.key);
-const whoOf = (row) => (WHO_KEYS.includes(row?.who) ? row.who : JOINT.key);
-const whoName = (key) => WHO_ALL.find((w) => w.key === key)?.name || JOINT.name;
-/** kratko ime za oznake: "Žaja", "Marijana", "Zajedno" */
-const whoShort = (key) => (key === JOINT.key ? 'Zajedno' : whoName(key));
+// ---- osobe i ekipe ("tko je bio") ----
+// who je ključ: jedna osoba 'zaja' ili ekipa 'marijana+zaja' (ključevi abecedno, spojeni s +).
+// Ništa nije fiksno: sve osobe i zajednički profili dodaju se u aplikaciji.
+const COLORS = 6;
+const personBy = (k) => state.people.find((p) => p.key === k);
+const personIndex = (k) => { const i = state.people.findIndex((p) => p.key === k); return i < 0 ? 999 : i; };
+function normWho(w) {
+  const s = typeof w === 'string' ? w : '';
+  return [...new Set(s.split(/[+\s]+/).filter(Boolean))].sort().join('+');
+}
+const whoOf = (row) => normWho(row?.who);
+/** članovi ekipe, poredani kao osobe u aplikaciji (Žaja prvi) */
+const membersOf = (key) => normWho(key).split('+').sort((a, b) => personIndex(a) - personIndex(b));
+const isGroup = (key) => normWho(key).includes('+');
+const keyOf = (members) => normWho([...members].join('+'));
+const personName = (k) => personBy(k)?.name || 'Netko';
+const joinNames = (n) => (n.length <= 1 ? n[0] || '' : `${n.slice(0, -1).join(', ')} & ${n[n.length - 1]}`);
+const groupBy = (k) => state.groups.find((g) => g.key === normWho(k));
+/** "Žaja", "Žaja & Marijana", "Žaja, Marijana & Marija" ili ime koje ste dali ekipi */
+const whoName = (key) => (isGroup(key) && groupBy(key)?.name) || joinNames(membersOf(key).map(personName));
+const whoShort = whoName;
+/** zadano kod novog posjeta: prvi zajednički profil (vaš par), inače prva osoba */
+/** zadano kod novog posjeta: zadnji odabir na ovom mobitelu, inače prvi zajednički profil ili prva osoba */
+const LAST_WHO_KEY = 'kavica-zadnji-tko';
+function rememberWho(key) { try { localStorage.setItem(LAST_WHO_KEY, key); } catch { /* ništa */ } }
+function defaultWho() {
+  let last = '';
+  try { last = localStorage.getItem(LAST_WHO_KEY) || ''; } catch { /* ništa */ }
+  if (last && validWho(normWho(last))) return normWho(last);
+  return state.groups[0]?.key || state.people[0]?.key || '';
+}
+/** postoji li profil: osoba, ili zajednički profil koji ste napravili (ili koji ima posjete) */
+const hasEntries = (key) => state.visits.some((v) => whoOf(v) === key) || state.expenses.some((e) => whoOf(e) === key);
+const validWho = (key) => !!key && membersOf(key).every((k) => personBy(k)) && (!isGroup(key) || !!groupBy(key) || hasEntries(key));
+const toneOf = (key) => (isGroup(key) ? 'pc-group' : `pc-c${(personBy(key)?.color ?? 0) % COLORS}`);
+const PDF_TONES = [[67, 49, 15], [63, 77, 20], [122, 92, 34], [122, 59, 34], [47, 74, 62], [74, 47, 58]];
+const pdfTone = (key) => (isGroup(key) ? [159, 140, 77] : PDF_TONES[(personBy(key)?.color ?? 0) % COLORS]);
 
-/** Slika profila: fotka ili početno slovo. */
+/** Zajednički profili koje ste sami napravili (redom kako su dodani). */
+function knownGroups() {
+  return state.groups.map((g) => g.key).filter((k) => isGroup(k) && membersOf(k).every((m) => personBy(m)));
+}
+/** svi profili: osobe pa ekipe */
+const allProfiles = () => [...state.people.map((p) => p.key), ...knownGroups()];
+
+/** Slika profila: fotka ili početno slovo; za ekipu do 3 kružića. */
 function avatar(key, cls = '') {
-  const p = PROFILES.find((x) => x.key === key);
-  if (!p) {
-    return `<span class="avatar-pair ${cls}">${PROFILES.map((x) => avatar(x.key, 'mini')).join('')}</span>`;
+  const m = membersOf(key);
+  if (m.length > 1) {
+    const shown = m.slice(0, 3).map((k) => avatar(k, 'mini')).join('');
+    const more = m.length > 3 ? `<span class="avatar mini av-more">+${m.length - 3}</span>` : '';
+    return `<span class="avatar-pair ${cls}">${shown}${more}</span>`;
   }
-  return p.photo
-    ? `<span class="avatar ${cls} has-photo"><img src="${esc(p.photo)}" alt=""></span>`
-    : `<span class="avatar ${cls} av-${esc(p.key)}" aria-hidden="true">${esc(p.name.charAt(0))}</span>`;
+  const p = personBy(m[0]);
+  if (p?.photo) return `<span class="avatar ${cls} has-photo"><img src="${esc(p.photo)}" alt=""></span>`;
+  return `<span class="avatar ${cls} av-c${(p?.color ?? 0) % COLORS}" aria-hidden="true">${esc((p?.name || '?').charAt(0))}</span>`;
 }
 
-/** Izbor: Žaja · Zajedno · Marijana (zajedno u sredini). */
+/** Prva slobodna boja (da se osobe razlikuju). */
+function nextColor() {
+  const used = new Set(state.people.map((p) => p.color));
+  for (let c = 0; c < COLORS; c++) if (!used.has(c)) return c;
+  return state.people.length % COLORS;
+}
+
+/**
+ * Dijalog za osobu: ime + boja (+ brisanje kod uređivanja).
+ * Vraća { name, color }, { delete: true } ili null.
+ */
+function personDialog(person = null, { canDelete = false, whyNot = '' } = {}) {
+  return new Promise((resolve) => {
+    document.querySelector('.dialog-backdrop')?.remove();
+    let color = person ? person.color % COLORS : nextColor();
+    const wrap = document.createElement('div');
+    wrap.className = 'dialog-backdrop';
+    wrap.innerHTML = `
+      <form class="dialog ask-text person-dialog" role="dialog" aria-modal="true" aria-labelledby="pd-title" novalidate>
+        <p id="pd-title" class="dlg-title">${person ? 'Uredi osobu' : 'Nova osoba'}</p>
+        <div class="pd-row">
+          <span class="avatar lg av-c${color}" id="pd-avatar" aria-hidden="true">${esc((person?.name || '?').charAt(0))}</span>
+          <input id="pd-name" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="Ime, npr. Marija" value="${esc(person?.name || '')}">
+        </div>
+        <span class="pd-label">Boja</span>
+        <div class="pd-colors" role="radiogroup" aria-label="Boja">
+          ${Array.from({ length: COLORS }, (_, c) => `<button type="button" class="pd-color av-c${c} ${c === color ? 'on' : ''}" data-color="${c}" role="radio" aria-checked="${c === color}" aria-label="Boja ${c + 1}"></button>`).join('')}
+        </div>
+        ${person ? '' : '<p class="muted small">Osoba se pojavi u izboru "Tko je bio" i dobije svoj profil.</p>'}
+        <p class="form-error" id="pd-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" class="btn ghost" data-v="0">Odustani</button>
+          <button type="submit" class="btn primary">${person ? 'Spremi' : 'Dodaj'}</button>
+        </div>
+        ${person ? (canDelete
+          ? '<button type="button" class="btn link-btn block danger" data-delete>Obriši osobu</button>'
+          : `<p class="muted small center">${esc(whyNot)}</p>`) : ''}
+      </form>`;
+    const input = wrap.querySelector('#pd-name');
+    const av = wrap.querySelector('#pd-avatar');
+    const done = (v) => { wrap.remove(); resolve(v); };
+    input.addEventListener('input', () => { av.textContent = (input.value.trim() || '?').charAt(0); });
+    wrap.addEventListener('click', (e) => {
+      if (e.target === wrap || e.target.closest('button[data-v="0"]')) return done(null);
+      if (e.target.closest('[data-delete]')) return done({ delete: true });
+      const c = e.target.closest('[data-color]');
+      if (c) {
+        color = Number(c.dataset.color);
+        av.className = `avatar lg av-c${color}`;
+        wrap.querySelectorAll('[data-color]').forEach((b) => {
+          const on = Number(b.dataset.color) === color;
+          b.classList.toggle('on', on);
+          b.setAttribute('aria-checked', String(on));
+        });
+      }
+    });
+    wrap.querySelector('form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = input.value.trim().replace(/\s+/g, ' ');
+      const err = wrap.querySelector('#pd-error');
+      if (!name) { err.textContent = 'Upišite ime.'; input.focus(); return; }
+      const twin = state.people.find((p) => p.name.toLowerCase() === name.toLowerCase() && p.key !== person?.key);
+      if (twin) { err.textContent = `${twin.name} već postoji.`; return; }
+      done({ name, color });
+    });
+    document.body.appendChild(wrap);
+    if (!person) input.focus();
+  });
+}
+
+/** Nova osoba (dijalog). Vraća osobu ili null. */
+async function addPersonDialog() {
+  const res = await personDialog();
+  if (!res) return null;
+  try {
+    const p = await state.db.createPerson(res);
+    await refresh();
+    toast(`Dodano: ${p.name}`);
+    return personBy(p.key) || p;
+  } catch (err) {
+    toast(err.message, 'error');
+    return null;
+  }
+}
+
+/**
+ * Zajednički profil: novi ili uređivanje (članovi, ime, brisanje).
+ * Vraća ključ profila, '' ako je obrisan, ili null ako je odustao.
+ */
+function groupDialog(editKey = null) {
+  return new Promise((resolve) => {
+    document.querySelector('.dialog-backdrop')?.remove();
+    const editing = editKey ? groupBy(editKey) : null;
+    const sel = new Set(editing ? membersOf(editKey) : []);
+    const used = editing ? hasEntries(editKey) : false;
+    const wrap = document.createElement('div');
+    wrap.className = 'dialog-backdrop';
+    wrap.innerHTML = `
+      <form class="dialog ask-text group-dialog" role="dialog" aria-modal="true" aria-labelledby="gd-title" novalidate>
+        <p id="gd-title" class="dlg-title">${editing ? 'Uredi zajednički profil' : 'Novi zajednički profil'}</p>
+        <p class="muted small">${editing ? 'Dodajte ili maknite osobe. Posjeti i troškovi ostaju uz ovaj profil.' : 'Tko zajedno prati statistiku? Odaberite barem dvije osobe.'}</p>
+        <div class="people-picker" id="gd-people">
+          ${state.people.map((p) => `<button type="button" class="pp-chip" data-person="${esc(p.key)}" aria-pressed="false">${avatar(p.key, 'xs')}<span>${esc(p.name)}</span></button>`).join('')}
+          <button type="button" class="pp-chip pp-add" data-gd-add-person>${PLUS}<span>Osoba</span></button>
+        </div>
+        <label for="gd-name">Ime <span class="opt">neobavezno</span></label>
+        <input id="gd-name" maxlength="40" autocomplete="off" autocapitalize="sentences" placeholder="Npr. Ekipa s faksa" value="${esc(editing?.name || '')}">
+        <p class="form-error" id="gd-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" class="btn ghost" data-v="0">Odustani</button>
+          <button type="submit" class="btn primary">${editing ? 'Spremi' : 'Napravi'}</button>
+        </div>
+        ${editing ? (used
+          ? '<p class="muted small center">Profil s posjetima ili troškovima ne može se obrisati, ali mu možete promijeniti osobe i ime.</p>'
+          : '<button type="button" class="btn link-btn block danger" data-gd-delete>Obriši zajednički profil</button>') : ''}
+      </form>`;
+    const done = (v) => { wrap.remove(); resolve(v); };
+    const paint = () => {
+      wrap.querySelectorAll('[data-person]').forEach((b) => {
+        const on = sel.has(b.dataset.person);
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+      wrap.querySelector('#gd-name').placeholder = sel.size >= 2 ? joinNames(membersOf(keyOf(sel)).map(personName)) : 'Npr. Ekipa s faksa';
+    };
+    wrap.addEventListener('click', async (e) => {
+      if (e.target === wrap || e.target.closest('button[data-v="0"]')) return done(null);
+      if (e.target.closest('[data-gd-delete]')) {
+        wrap.remove();
+        if (!(await askConfirm(`Obrisati zajednički profil ${whoName(editKey)}?`, { ok: 'Obriši', danger: true }))) return resolve(null);
+        try {
+          await state.db.deleteGroup(editKey);
+          await refresh();
+          toast('Obrisano');
+          resolve('');
+        } catch (ex) { toast(ex.message, 'error'); resolve(null); }
+        return;
+      }
+      if (e.target.closest('[data-gd-add-person]')) {
+        // nova osoba usred izrade profila: privremeno makni ovaj dijalog
+        wrap.remove();
+        const p = await addPersonDialog();
+        if (p) sel.add(p.key);
+        const picker = wrap.querySelector('#gd-people');
+        if (p && !picker.querySelector(`[data-person="${CSS.escape(p.key)}"]`)) {
+          picker.querySelector('[data-gd-add-person]').insertAdjacentHTML('beforebegin', `<button type="button" class="pp-chip" data-person="${esc(p.key)}" aria-pressed="true">${avatar(p.key, 'xs')}<span>${esc(p.name)}</span></button>`);
+        }
+        document.body.appendChild(wrap);
+        paint();
+        return;
+      }
+      const b = e.target.closest('[data-person]');
+      if (b) { const k = b.dataset.person; if (sel.has(k)) sel.delete(k); else sel.add(k); paint(); }
+    });
+    wrap.querySelector('form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = wrap.querySelector('#gd-error');
+      if (sel.size < 2) { err.textContent = 'Odaberite barem dvije osobe.'; return; }
+      const key = keyOf(sel);
+      if (key !== editKey && groupBy(key)) { err.textContent = `${whoName(key)} već imaju zajednički profil.`; return; }
+      const name = wrap.querySelector('#gd-name').value.trim() || null;
+      try {
+        if (editing) await state.db.updateGroup(editKey, { members: [...sel], name });
+        else await state.db.createGroup({ members: [...sel], name });
+        await refresh();
+        toast(editing ? 'Spremljeno' : `Napravljeno: ${whoName(key)}`);
+        done(key);
+      } catch (ex) {
+        err.textContent = ex.message;
+      }
+    });
+    document.body.appendChild(wrap);
+    paint();
+  });
+}
+const addGroupDialog = () => groupDialog();
+
+/** Izbor "Tko je bio": jedna osoba ili jedan zajednički profil. */
+function whoOption(key, on) {
+  return `<button type="button" class="pp-chip ${isGroup(key) ? 'pp-group' : ''} ${on ? 'on' : ''}" data-who="${esc(key)}" role="radio" aria-checked="${on}">${avatar(key, 'xs')}<span>${esc(whoName(key))}</span></button>`;
+}
+const PLUS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 function whoPicker(selected, id) {
-  const order = PROFILES.length === 2 ? [PROFILES[0], JOINT, PROFILES[1]] : [...PROFILES, JOINT];
-  return `<div class="who-picker" id="${id}" role="radiogroup" aria-label="Tko je bio">
-    ${order.map((w) => `
-      <button type="button" role="radio" data-who="${esc(w.key)}" aria-checked="${w.key === selected}" class="${w.key === selected ? 'on' : ''}">
-        ${avatar(w.key, 'xs')}<span>${esc(whoShort(w.key))}</span>
-      </button>`).join('')}
+  const sel = normWho(selected);
+  return `<div class="who-pick" id="${id}" role="radiogroup" aria-label="Tko je bio">
+    <div class="people-picker" data-row="people">
+      ${state.people.map((p) => whoOption(p.key, sel === p.key)).join('')}
+      <button type="button" class="pp-chip pp-add" data-add-person>${PLUS}<span>Osoba</span></button>
+    </div>
+    <span class="pp-row-label">Zajedno</span>
+    <div class="people-picker" data-row="groups">
+      ${knownGroups().map((k) => whoOption(k, sel === k)).join('')}
+      <button type="button" class="pp-chip pp-add" data-add-group>${PLUS}<span>Zajednički profil</span></button>
+    </div>
   </div>`;
 }
+/** Vraća funkciju koja daje odabrani ključ ('zaja', 'marijana+zaja'…) ili null. */
 function bindWhoPicker(root, id, initial) {
-  let value = initial;
+  let value = validWho(normWho(initial)) ? normWho(initial) : null;
   const box = root.querySelector('#' + id);
-  box.addEventListener('click', (e) => {
+  const paint = () => box.querySelectorAll('[data-who]').forEach((b) => {
+    const on = b.dataset.who === value;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-checked', String(on));
+  });
+  box.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-add-person]')) {
+      const p = await addPersonDialog();
+      if (!p) return;
+      if (!box.querySelector(`[data-who="${CSS.escape(p.key)}"]`)) box.querySelector('[data-add-person]').insertAdjacentHTML('beforebegin', whoOption(p.key, false));
+      value = p.key; paint();
+      return;
+    }
+    if (e.target.closest('[data-add-group]')) {
+      const k = await addGroupDialog();
+      if (!k) return;
+      if (!box.querySelector(`[data-who="${CSS.escape(k)}"]`)) box.querySelector('[data-add-group]').insertAdjacentHTML('beforebegin', whoOption(k, false));
+      value = k; paint();
+      return;
+    }
     const b = e.target.closest('[data-who]');
     if (!b) return;
     value = b.dataset.who;
-    box.querySelectorAll('[data-who]').forEach((x) => {
-      const on = x === b;
-      x.classList.toggle('on', on);
-      x.setAttribute('aria-checked', String(on));
-    });
+    paint();
   });
+  paint();
   return () => value;
 }
 
 const state = {
   db: null,
+  people: [],    // osobe (Žaja, Marijana, …); redoslijed = kako se prikazuju
+  groups: [],    // zajednički profili koje ste napravili: { key: 'marijana+zaja', name }
   places: [],
   visits: [],
   wishes: [],    // lista želja (redoslijed = position)
@@ -88,6 +332,8 @@ async function refresh() {
   state.visits = data.visits;
   state.wishes = data.wishes || [];
   state.expenses = data.expenses || [];
+  state.people = data.people || [];
+  state.groups = (data.groups || []).map((g) => ({ ...g, key: [...new Set(g.key.split('+'))].sort().join('+') }));
   state.placeMap = new Map(state.places.map((p) => [p.id, p]));
 
   const byPlace = new Map();
@@ -355,7 +601,7 @@ function filterPlaces(f = homeState) {
     }
     const has = p.tags || [];
     if (!f.feats.every((k) => has.includes(k))) return false;
-    if (f.who && !state.visits.some((v) => v.place_id === p.id && whoOf(v) === f.who)) return false;
+    if (f.who && !state.visits.some((v) => v.place_id === p.id && membersOf(whoOf(v)).includes(f.who))) return false;
     if (!q) return true;
     return `${p.name} ${p.city || ''}`.toLowerCase().includes(q);
   });
@@ -366,16 +612,19 @@ function filterPlaces(f = homeState) {
 }
 
 function viewHome() {
-  if (!state.places.length) {
+  if (!state.places.length && !state.wishes.length) {
     view.innerHTML = `
       <div class="empty">
         <img src="icons/cat-brown.png" alt="" width="84" height="76">
         <h2>Još nema kafića</h2>
         <p class="muted">Kad sljedeći put popijete kavu negdje, dodajte prvi posjet.</p>
         <a class="btn primary" href="#/add">Dodaj prvi posjet</a>
+        <a class="btn ghost" href="#/wish-add">Dodaj kafić na listu želja</a>
       </div>`;
     return;
   }
+  // nema kafića, ali ima želja: odmah pokaži želje
+  if (!state.places.length && homeState.tab !== 'wishes') homeState.tab = 'wishes';
 
   const lastVisit = state.visits[0];
   const lastPlace = lastVisit ? placeById(lastVisit.place_id) : null;
@@ -428,7 +677,7 @@ function viewHome() {
       pills.push(`<button type="button" class="pill" data-clear="score">Ocjena ${esc(MIN_SCORES.find((s) => s.v === homeState.minScore).label)}<span aria-hidden="true">×</span></button>`);
     }
     if (homeState.who) {
-      pills.push(`<button type="button" class="pill" data-clear="who">${esc(whoShort(homeState.who))}<span aria-hidden="true">×</span></button>`);
+      pills.push(`<button type="button" class="pill" data-clear="who">${esc(personName(homeState.who))}<span aria-hidden="true">×</span></button>`);
     }
     for (const k of homeState.feats) {
       pills.push(`<button type="button" class="pill" data-clear="${esc(k)}">${esc(featureLabel(k))}<span aria-hidden="true">×</span></button>`);
@@ -449,6 +698,7 @@ function viewHome() {
     }
     $('#list-meta').textContent = placesWord(items.length);
     let empty = 'Nijedan kafić ne odgovara. Probajte maknuti neki filter.';
+    if (!state.places.length) empty = 'Još nema posjeta. Dodirnite + da dodate prvi.';
     if (homeState.tab === 'fav' && !state.places.some((p) => p.favorite)) {
       empty = 'Još nemate favorita. Dodirnite srce na kafiću da ga dodate.';
     }
@@ -491,7 +741,6 @@ function viewHome() {
 /** Ladica s filterom: minimalna ocjena + što kafić ima. */
 function openFilter(onApply) {
   const draft = { ...homeState, feats: [...homeState.feats] };
-  const whoOrder = PROFILES.length === 2 ? [PROFILES[0], JOINT, PROFILES[1]] : [...PROFILES, JOINT];
 
   const wrap = document.createElement('div');
   wrap.className = 'dialog-backdrop';
@@ -508,10 +757,10 @@ function openFilter(onApply) {
         ${MIN_SCORES.map((s) => `<button type="button" data-v="${s.v ?? ''}" class="${draft.minScore === s.v ? 'on' : ''}">${esc(s.label)}</button>`).join('')}
       </div>
 
-      <h3 class="sheet-label">Tko je bio</h3>
-      <div class="seg" id="fl-who">
-        <button type="button" data-who="" class="${!draft.who ? 'on' : ''}">Svi</button>
-        ${whoOrder.map((w) => `<button type="button" data-who="${esc(w.key)}" class="${draft.who === w.key ? 'on' : ''}">${esc(whoShort(w.key))}</button>`).join('')}
+      <h3 class="sheet-label">Tko je bio <span class="opt">sam ili s nekim</span></h3>
+      <div class="chip-wrap" id="fl-who">
+        <button type="button" data-who="" class="chip ${!draft.who ? 'on' : ''}">Svi</button>
+        ${state.people.map((p) => `<button type="button" data-who="${esc(p.key)}" class="chip ${draft.who === p.key ? 'on' : ''}">${esc(p.name)}</button>`).join('')}
       </div>
 
       <h3 class="sheet-label">Kafić ima</h3>
@@ -573,41 +822,84 @@ const SHADES = [
 ];
 const shadeOf = (n) => [...SHADES].reverse().find((x) => n >= x.min)?.cls || 'lv0';
 
-/** Posjeti po županijama za zadane kafiće (poštuje filter "tko je bio"). */
-function countyCounts(places, who = null) {
+/**
+ * Dio Dalmacije za kafić: npr. 'srednja-obala', 'srednja-otoci',
+ * 'izvan' (izvan Dalmacije) ili null (ne zna se gdje je).
+ * GPS odlučuje o dijelu; poznati grad odlučuje je li obala ili otok
+ * (npr. Trogir je obala, Murter otok, iako je karta pojednostavljena).
+ */
+function regionOfPlace(p) {
+  const city = canonicalCity(p.city || '') || null;
+  const cityMacro = city ? MACRO_OF_COUNTY[countyOfCity(city)] : null;
+  const gps = regionOfPoint(p.lat, p.lng);
+  let macro; let kind;
+  if (gps) {
+    [macro, kind] = gps.split('-');
+  } else {
+    const c = countyOfPlace(p);
+    if (!c) return null;
+    macro = MACRO_OF_COUNTY[c];
+    if (!macro) return 'izvan';
+    kind = 'obala';
+  }
+  if (city && cityMacro === macro) kind = ISLAND_CITIES.has(city) ? 'otoci' : 'obala';
+  return `${macro}-${kind}`;
+}
+const regionBy = (id) => REGIONS.find((r) => r.id === id);
+/** "Srednji otoci · Srednja Dalmacija" ili "Istarska (izvan Dalmacije)" */
+function areaLabel(region, county) {
+  if (region && region !== 'izvan') {
+    const r = regionBy(region);
+    return `${r.name} · ${MACROS.find((m) => m.id === r.macro).name}`;
+  }
+  if (county) return `${countyName(county)} (izvan Dalmacije)`;
+  return 'nije na karti';
+}
+
+/** Posjeti po dijelovima Dalmacije (poštuje "tko je bio"). */
+function regionCounts(places, who = null) {
   const ids = new Set(places.map((p) => p.id));
-  const countyOf = new Map(places.map((p) => [p.id, countyOfPlace(p)]));
+  const regionOf = new Map(places.map((p) => [p.id, regionOfPlace(p)]));
   const counts = {};
+  const cafes = {};
+  const outside = new Map();
   const unknown = new Set();
   for (const v of state.visits) {
     if (!ids.has(v.place_id)) continue;
     if (who && whoOf(v) !== who) continue;
-    const c = countyOf.get(v.place_id);
-    if (!c) { unknown.add(v.place_id); continue; }
-    counts[c] = (counts[c] || 0) + 1;
+    const r = regionOf.get(v.place_id);
+    if (!r) { unknown.add(v.place_id); continue; }
+    if (r === 'izvan') { outside.set(v.place_id, (outside.get(v.place_id) || 0) + 1); continue; }
+    counts[r] = (counts[r] || 0) + 1;
+    (cafes[r] ||= new Set()).add(v.place_id);
   }
-  return { counts, countyOf, unknown: [...unknown].map(placeById).filter(Boolean) };
+  return {
+    counts, regionOf,
+    cafes: Object.fromEntries(Object.entries(cafes).map(([k, set]) => [k, set.size])),
+    outside: [...outside].map(([id, n]) => ({ place: placeById(id), n })).filter((x) => x.place),
+    unknown: [...unknown].map(placeById).filter(Boolean),
+  };
 }
 
 function mapHTML(places, who = null) {
-  const { counts, unknown } = countyCounts(places, who);
-  const won = Object.keys(counts).length;
-  const total = COUNTIES.length;
-  const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  const { counts, cafes, outside, unknown } = regionCounts(places, who);
+  const won = REGIONS.filter((r) => counts[r.id]).length;
+  const total = REGIONS.length;
+  const outsideVisits = outside.reduce((a, x) => a + x.n, 0);
   return `
     <section class="map-card">
       <div class="map-head">
         <div>
-          <span class="map-label">${who ? `${esc(who === JOINT.key ? 'Zajedno' : whoName(who))} · osvojeno` : 'Osvojili ste'}</span>
-          <b class="map-big">${won}<small> / ${total} županija</small></b>
+          <span class="map-label">${who ? `${esc(whoName(who))} · osvojeno` : 'Osvojili ste'}</span>
+          <b class="map-big">${won}<small> / ${total} dijelova Dalmacije</small></b>
         </div>
         <span class="map-ring" style="--p:${(won / total) * 100}">${Math.round((won / total) * 100)}%</span>
       </div>
-      <div class="map-wrap">
-        <svg class="hr-map" viewBox="0 0 ${MAP_W} ${MAP_H}" role="img" aria-label="Karta Hrvatske po županijama">
-          ${COUNTIES.map((c) => {
-            const n = counts[c.id] || 0;
-            return `<path class="county ${shadeOf(n)}" d="${c.d}" data-county="${c.id}" tabindex="0" role="button" aria-label="${esc(c.name)}: ${n ? visitsWord(n) : 'niste bili'}"><title>${esc(c.name)}</title></path>`;
+      <div class="map-wrap dal-wrap">
+        <svg class="hr-map dal-map" viewBox="0 0 ${DAL_W} ${DAL_H}" role="img" aria-label="Karta Dalmacije: obala i otoci sjeverne, srednje i južne Dalmacije">
+          ${REGIONS.map((r) => {
+            const n = counts[r.id] || 0;
+            return `<path class="county region ${shadeOf(n)}" d="${r.d}" data-region="${r.id}" tabindex="0" role="button" aria-label="${esc(r.name)}: ${n ? visitsWord(n) : 'niste bili'}"><title>${esc(r.name)}</title></path>`;
           }).join('')}
         </svg>
       </div>
@@ -616,16 +908,30 @@ function mapHTML(places, who = null) {
         ${SHADES.map((x) => `<span><i class="${x.cls}"></i>${x.label}</span>`).join('')}
         <span class="lg-note">posjeta</span>
       </div>
-      ${best ? `<p class="muted small center">Najviše posjeta: <b>${esc(countyName(best[0]))}</b> (${best[1]})</p>` : `<p class="muted small center">Dodirnite županiju da vidite kafiće u njoj.</p>`}
+      <div class="region-list">
+        ${MACROS.map((m) => `
+          <div class="rl-head">${esc(m.name)}</div>
+          ${REGIONS.filter((r) => r.macro === m.id).map((r) => `
+          <button type="button" class="region-row" data-region="${r.id}">
+            <i class="${shadeOf(counts[r.id] || 0)}" aria-hidden="true"></i>
+            <span class="rr-name"><b>${esc(r.name)}</b><small>${esc(r.hint)}</small></span>
+            <span class="rr-n"><b>${counts[r.id] || 0}</b><small>${cafes[r.id] ? placesWord(cafes[r.id]) : 'posjeta'}</small></span>
+          </button>`).join('')}`).join('')}
+      </div>
     </section>
+    ${outside.length ? `
+      <p class="map-unknown">
+        Izvan Dalmacije: <b>${visitsWord(outsideVisits)}</b> u ${outside.length === 1 ? '1 kafiću' : `${outside.length} kafića`}
+        (${outside.map((x) => `<a href="#/place/${esc(x.place.id)}">${esc(x.place.name)}</a>`).join(', ')}).
+      </p>` : ''}
     ${unknown.length ? `
       <p class="map-unknown">
-        ${unknown.length === 1 ? '1 kafić nije' : `${unknown.length} kafića nisu`} na karti jer im ne znam županiju:
+        ${unknown.length === 1 ? '1 kafić nije' : `${unknown.length} kafića nisu`} na karti jer im ne znam gdje su:
         ${unknown.map((p) => `<a href="#/place-edit/${esc(p.id)}">${esc(p.name)}</a>`).join(', ')}. Dodajte im grad ili lokaciju.
       </p>` : ''}`;
 }
 
-const mapState = { who: JOINT.key };
+const mapState = { who: null }; // null = vaš par (zadano)
 
 /** 1 grad, 2 grada, 5 gradova, 21 grad, 22 grada */
 function citiesWord(n) {
@@ -646,7 +952,7 @@ function visitedCities(who) {
     if (!raw) continue;
     const name = canonicalCity(raw) || raw;
     const key = name.toLowerCase();
-    const row = map.get(key) || { name, county: countyOfPlace(p), visits: 0, cafes: new Set() };
+    const row = map.get(key) || { name, county: countyOfPlace(p), area: regionOfPlace(p), visits: 0, cafes: new Set() };
     row.visits += 1;
     row.cafes.add(p.id);
     map.set(key, row);
@@ -671,7 +977,7 @@ function citiesHTML(who) {
       ${list.length ? `<ul class="city-list ${list.length > 5 ? 'collapsed' : ''}" id="city-list">${list.map((c, i) => `
         <li class="${i >= 5 ? 'more' : ''}">
           <span class="cl-pos">${i + 1}</span>
-          <span class="cl-name"><b>${esc(c.name)}</b><small>${esc(c.county ? countyName(c.county) : 'nije na karti')}</small></span>
+          <span class="cl-name"><b>${esc(c.name)}</b><small>${esc(areaLabel(c.area, c.county))}</small></span>
           <span class="cl-n">${c.visits}<small>${c.visits % 10 === 1 && c.visits % 100 !== 11 ? 'posjet' : 'posjeta'}</small></span>
         </li>`).join('')}</ul>
       ${list.length > 5 ? `<button type="button" class="btn ghost block show-all" id="cities-toggle" aria-expanded="false">Prikaži sve gradove (${list.length})</button>` : ''}`
@@ -679,32 +985,54 @@ function citiesHTML(who) {
     </section>`;
 }
 
+/** Ladica: čija se karta gleda (osobe pa zajednički profili). */
+function openWhoSheet(current, onPick) {
+  const row = (k) => `
+    <button type="button" class="who-row ${k === current ? 'on' : ''}" data-who="${esc(k)}" role="radio" aria-checked="${k === current}">
+      ${avatar(k, 'xs')}<span>${esc(whoName(k))}</span>
+      <svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+    </button>`;
+  const wrap = document.createElement('div');
+  wrap.className = 'dialog-backdrop';
+  wrap.innerHTML = `
+    <div class="dialog sheet who-sheet" role="dialog" aria-modal="true" aria-label="Čija karta">
+      <div class="sheet-grip" aria-hidden="true"></div>
+      <div class="sheet-head"><h2>Čija karta?</h2></div>
+      ${knownGroups().length ? `<h3 class="sheet-label">Zajedno</h3><div class="who-rows" role="radiogroup">${knownGroups().map(row).join('')}</div>` : ''}
+      <h3 class="sheet-label">Osobe</h3>
+      <div class="who-rows" role="radiogroup">${state.people.map((p) => row(p.key)).join('')}</div>
+      <button type="button" class="btn link-btn block" data-close>Zatvori</button>
+    </div>`;
+  wrap.addEventListener('click', (e) => {
+    if (e.target === wrap || e.target.closest('[data-close]')) return wrap.remove();
+    const b = e.target.closest('[data-who]');
+    if (b) { wrap.remove(); onPick(b.dataset.who); }
+  });
+  document.body.appendChild(wrap);
+}
+
 function viewMap() {
-  const order = PROFILES.length === 2 ? [PROFILES[0], JOINT, PROFILES[1]] : [...PROFILES, JOINT];
+  if (!mapState.who || !validWho(mapState.who)) mapState.who = defaultWho();
   view.innerHTML = `
-    <h1 class="page-title">Karta</h1>
-    <div class="who-picker map-who" id="map-who" role="radiogroup" aria-label="Čija karta">
-      ${order.map((w) => `
-        <button type="button" role="radio" data-who="${esc(w.key)}" class="${mapState.who === w.key ? 'on' : ''}" aria-checked="${mapState.who === w.key}">
-          ${avatar(w.key, 'xs')}<span>${esc(whoShort(w.key))}</span>
-        </button>`).join('')}
+    <div class="map-top">
+      <h1 class="page-title">Karta Dalmacije</h1>
+      ${allProfiles().length ? `<button type="button" class="filter-btn map-filter-btn" id="map-who-btn" aria-haspopup="dialog" aria-label="Čija karta"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg></button>` : ''}
     </div>
+    <div id="map-who-now"></div>
     <div id="map-slot"></div>`;
   const paint = () => {
     $('#map-slot').innerHTML = mapHTML(state.places, mapState.who) + citiesHTML(mapState.who);
-    $$('#map-who [data-who]').forEach((b) => {
-      const on = (b.dataset.who || null) === mapState.who;
-      b.classList.toggle('on', on);
-      b.setAttribute('aria-checked', String(on));
-    });
+    $('#map-who-now').innerHTML = mapState.who ? `
+      <button type="button" class="map-who-now" data-open-who>
+        ${avatar(mapState.who, 'xs')}
+        <span><small>Gledate kartu</small><b>${esc(whoName(mapState.who))}</b></span>
+        <em>Promijeni</em>
+      </button>` : '';
   };
   paint();
-  $('#map-who').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-who]');
-    if (!b) return;
-    mapState.who = b.dataset.who;
-    paint();
-  });
+  const choose = () => openWhoSheet(mapState.who, (k) => { mapState.who = k; paint(); });
+  $('#map-who-btn')?.addEventListener('click', choose);
+  $('#map-who-now').addEventListener('click', (e) => { if (e.target.closest('[data-open-who]')) choose(); });
   $('#map-slot').addEventListener('click', (e) => {
     const t = e.target.closest('#cities-toggle');
     if (t) {
@@ -714,26 +1042,29 @@ function viewMap() {
       t.textContent = open ? 'Prikaži manje' : `Prikaži sve gradove (${ul.children.length})`;
       return;
     }
-    const c = e.target.closest('[data-county]');
-    if (c) openCounty(c.dataset.county, state.places, mapState.who);
+    const c = e.target.closest('[data-region]');
+    if (c) openRegion(c.dataset.region, state.places, mapState.who);
   });
   $('#map-slot').addEventListener('keydown', (e) => {
-    const c = e.target.closest('[data-county]');
-    if (c && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openCounty(c.dataset.county, state.places, mapState.who); }
+    const c = e.target.closest('path[data-region]');
+    if (c && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openRegion(c.dataset.region, state.places, mapState.who); }
   });
 }
 
-/** Ladica s kafićima u županiji. */
-function openCounty(id, places, who = null) {
-  const { counts, countyOf } = countyCounts(places, who);
-  const here = places.filter((p) => countyOf.get(p.id) === id && state.visits.some((v) => v.place_id === p.id && (!who || whoOf(v) === who)));
+/** Ladica s kafićima u dijelu Dalmacije. */
+function openRegion(id, places, who = null) {
+  const r = regionBy(id);
+  if (!r) return;
+  const { counts, regionOf } = regionCounts(places, who);
+  const here = places.filter((p) => regionOf.get(p.id) === id && state.visits.some((v) => v.place_id === p.id && (!who || whoOf(v) === who)))
+    .sort((a, b) => (statsOf(b.id).overall ?? 0) - (statsOf(a.id).overall ?? 0));
   const wrap = document.createElement('div');
   wrap.className = 'dialog-backdrop';
   wrap.innerHTML = `
-    <div class="dialog sheet county-sheet" role="dialog" aria-modal="true" aria-label="${esc(countyName(id))}">
+    <div class="dialog sheet county-sheet" role="dialog" aria-modal="true" aria-label="${esc(r.name)}">
       <div class="sheet-grip" aria-hidden="true"></div>
       <div class="sheet-head">
-        <h2>${esc(countyName(id))}</h2>
+        <h2>${esc(r.name)}</h2>
         <span class="muted small">${counts[id] ? visitsWord(counts[id]) : ''}</span>
       </div>
       ${here.length ? `<div class="county-list">${here.map((p) => {
@@ -877,7 +1208,7 @@ function visitCard(v) {
   return `
     <article class="visit">
       <header>
-        <span class="v-date">${esc(fmtLong(v.visit_date))}<span class="who-chip w-${esc(whoOf(v))}">${avatar(whoOf(v), 'xxs')}${esc(whoShort(whoOf(v)))}</span></span>
+        <span class="v-date">${esc(fmtLong(v.visit_date))}<span class="who-chip ${isGroup(whoOf(v)) ? 'w-group' : ''}">${avatar(whoOf(v), 'xxs')}${esc(whoShort(whoOf(v)))}</span></span>
         <span class="v-score">${starsDisplay(ov, 'sm')}<b>${fmt(ov)}</b></span>
       </header>
       ${v.amount > 0 ? `<p class="v-amount">Potrošili smo <b>${esc(fmtEur(v.amount))}</b></p>` : ''}
@@ -1064,7 +1395,7 @@ function viewVisitForm({ placeId, visitId, wishId }) {
     ${formHeader(editing ? 'Uredi posjet' : 'Novi posjet', back)}
     <form id="f" class="form" novalidate>
       <span class="label-text">Tko je bio?</span>
-      ${whoPicker(editing ? whoOf(editing) : JOINT.key, 'f-who')}
+      ${whoPicker(editing ? whoOf(editing) : defaultWho(), 'f-who')}
 
       ${lockedPlace ? `
         <div class="locked-place">
@@ -1122,7 +1453,7 @@ function viewVisitForm({ placeId, visitId, wishId }) {
   const cityField = bindCityField(form, 'f-city');
   bindMoneyField($('#f-amount'));
   const loc = bindLocationField(form, 'f', lockedPlace);
-  const getWho = bindWhoPicker(form, 'f-who', editing ? whoOf(editing) : JOINT.key);
+  const getWho = bindWhoPicker(form, 'f-who', editing ? whoOf(editing) : defaultWho());
 
   // ---- datum (kalendar) ----
   const paintDate = () => {
@@ -1202,6 +1533,7 @@ function viewVisitForm({ placeId, visitId, wishId }) {
     const city = canonicalCity($('#f-city').value) || $('#f-city').value.trim();
     const feats = readSwitches(form);
     const where = loc.get();
+    if (!getWho()) { errEl.textContent = 'Odaberite tko je bio na kavi.'; $('#f-who').scrollIntoView({ block: 'center' }); return; }
     if (!name) { errEl.textContent = 'Upišite naziv kafića.'; nameInput?.focus(); return; }
     if (!Object.keys(ratings).length) { errEl.textContent = 'Ocijenite barem jednu kategoriju.'; return; }
     const amount = parseAmount($('#f-amount').value);
@@ -1228,6 +1560,7 @@ function viewVisitForm({ placeId, visitId, wishId }) {
       }
 
       const payload = { place_id: place.id, visit_date: date, ratings: { ...ratings }, amount, who: getWho() };
+      if (!editing) rememberWho(payload.who);
       if (editing) await state.db.updateVisit(editing.id, payload);
       else await state.db.createVisit(payload);
 
@@ -1498,10 +1831,11 @@ function viewWishForm({ wishId }) {
 // ---------------------------------------------------------------------
 //  Ekran: novčanik
 // ---------------------------------------------------------------------
-/** Statistika jednog profila (key = 'zaja' | 'marijana' | 'zajedno'). */
+/** Statistika jednog profila (osoba 'zaja' ili ekipa 'marijana+zaja'). Samo točno ta ekipa. */
 function profileStats(key) {
+  key = normWho(key);
   const visits = state.visits.filter((v) => whoOf(v) === key);
-  const entries = moneyEntries(state.visits, state.expenses).filter((e) => e.who === key);
+  const entries = moneyEntries(state.visits, state.expenses).filter((e) => normWho(e.who) === key);
   const today = todayISO();
   const counts = new Map();
   for (const v of visits) counts.set(v.place_id, (counts.get(v.place_id) || 0) + 1);
@@ -1522,7 +1856,7 @@ function profileStats(key) {
 function profileCard(key, wide = false) {
   const st = profileStats(key);
   return `
-    <a class="prof-card ${wide ? 'wide' : ''} pc-${esc(key)}" href="#/profile/${esc(key)}">
+    <a class="prof-card ${wide ? 'wide' : ''} ${toneOf(key)}" href="#/profile/${esc(key)}">
       <span class="prof-label">${esc(whoName(key))}</span>
       <b class="prof-big">${st.visitCount}<small>${st.visitCount % 10 === 1 && st.visitCount % 100 !== 11 ? 'posjet' : 'posjeta'}</small></b>
       <span class="prof-line">Ovaj mjesec ${esc(fmtEur(st.money.month))}</span>
@@ -1535,9 +1869,30 @@ function viewProfiles() {
   const t = totals(all, todayISO());
   view.innerHTML = `
     <h1 class="page-title">Profil</h1>
+    ${state.people.length ? '' : `
+    <section class="welcome-card">
+      <img src="icons/cat-brown.png" alt="" width="64" height="58">
+      <h2>Tko ide na kavu?</h2>
+      <p>Dodajte sebe i ljude s kojima idete na kavu. Svatko dobije svoj profil, a parovi i ekipe mogu imati zajednički.</p>
+    </section>`}
+    <h2 class="section-title">Osobe</h2>
     <div class="prof-grid">
-      ${PROFILES.map((p) => profileCard(p.key)).join('')}
-      ${profileCard(JOINT.key, true)}
+      ${state.people.map((p) => profileCard(p.key)).join('')}
+      <button type="button" class="prof-card add-person" data-add-person>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span>Dodaj osobu</span>
+        <small>prijatelj, prijateljica, obitelj…</small>
+      </button>
+    </div>
+    <h2 class="section-title">Zajedno</h2>
+    <div class="prof-grid">
+      ${knownGroups().map((k) => profileCard(k, true)).join('')}
+      ${knownGroups().length ? '' : '<p class="muted small groups-empty">Još nema zajedničkih profila. Napravite ga za par ili ekipu koja zajedno prati koliko kava popije i potroši.</p>'}
+      <button type="button" class="prof-card wide add-person add-group" data-add-group ${state.people.length < 2 ? 'disabled' : ''}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span>Novi zajednički profil</span>
+        <small>${state.people.length < 2 ? 'prvo dodajte barem dvije osobe' : 'odaberite tko zajedno prati statistiku'}</small>
+      </button>
     </div>
     <section class="cat-card all-sum">
       <h2 class="section-title">Sve skupa</h2>
@@ -1546,21 +1901,39 @@ function viewProfiles() {
         <div><span>Ovaj mjesec</span><b>${esc(fmtEur(t.month))}</b></div>
         <div><span>Ova godina</span><b>${esc(fmtEur(t.year))}</b></div>
       </div>
-      <p class="muted small">Zbroj sva tri profila. Dodir na profil pokazuje detalje.</p>
+      <p class="muted small">Zbroj svih profila. Dodir na profil pokazuje detalje.</p>
     </section>
-    ${memoriesSection()}`;
+    ${memoriesSection()}
+    ${isDemo ? `<button type="button" class="btn link-btn block" id="demo-empty">Pregled: isprobaj praznu Kavicu (bez ikoga)</button>` : ''}`;
+  $('#demo-empty')?.addEventListener('click', async () => {
+    if (!(await askConfirm('Obrisati sve primjere u pregledu i krenuti od nule?', { ok: 'Kreni od nule' }))) return;
+    await state.db.demoReset({ empty: true });
+    await refresh();
+    route();
+  });
+  view.querySelector('.add-person:not(.add-group)').addEventListener('click', async () => {
+    const p = await addPersonDialog();
+    if (p) location.hash = `#/profile/${p.key}`;
+  });
+  view.querySelector('.add-group').addEventListener('click', async () => {
+    const k = await addGroupDialog();
+    if (k) location.hash = `#/profile/${k}`;
+  });
 }
 
 // ---------------------------------------------------------------------
 //  Uspomene (pregled po mjesecima + PDF)
 // ---------------------------------------------------------------------
-const MEMORY_ORDER = () => (PROFILES.length === 2 ? [PROFILES[0].key, JOINT.key, PROFILES[1].key] : WHO_KEYS);
+const MEMORY_ORDER = () => allProfiles();
 
 function monthOf(ym) {
-  return buildMonth({
+  const mo = buildMonth({
     ym, places: state.places, visits: state.visits, expenses: state.expenses,
     whoKeys: MEMORY_ORDER(), whoOf, scoreOf: overallOf,
   });
+  // prikaži samo osobe i ekipe koje su taj mjesec nešto imale
+  mo.groups = mo.groups.filter((g) => g.count || g.spent);
+  return mo;
 }
 
 function memoriesSection() {
@@ -1635,7 +2008,7 @@ function viewMemory(ym) {
     </div>` : ''}
 
     ${mo.groups.map((g) => `
-    <section class="memo-group mg-${esc(g.key)}">
+    <section class="memo-group" style="--tone: rgb(${pdfTone(g.key).join(',')})">
       <div class="mg-head">
         <h2>${esc(whoShort(g.key))}</h2>
         <span class="muted small">${esc([g.count ? visitsWord(g.count) : null, g.spent ? fmtEur(g.spent) : null].filter(Boolean).join(' · ') || '–')}</span>
@@ -1683,9 +2056,9 @@ function viewMemory(ym) {
     try {
       const { monthPdf, savePdf } = await import('./pdf.js');
       const blob = await monthPdf(monthOf(ym), {
-        subtitle: PROFILES.map((p) => p.name).join(' i '),
-        whoName: (k) => (k === JOINT.key ? 'Zajedno' : whoName(k)),
-        groupColor: (k) => ({ [JOINT.key]: [159, 140, 77] }[k] || (k === PROFILES[0]?.key ? [67, 49, 15] : [63, 77, 20])),
+        subtitle: joinNames(state.people.filter((p) => mo.items.some((i) => membersOf(i.who).includes(p.key))).map((p) => p.name)) || joinNames(state.people.slice(0, 2).map((p) => p.name)),
+        whoName,
+        groupColor: pdfTone,
         categories: CATEGORIES,
         fmtScore: fmt,
         fmtEur,
@@ -1731,7 +2104,11 @@ function toggleShortList(e) {
 }
 
 function viewProfile(key) {
-  if (!WHO_KEYS.includes(key)) { location.hash = '#/profile'; return; }
+  key = normWho(decodeURIComponent(key));
+  if (!validWho(key)) { location.hash = '#/profile'; return; }
+  const group = isGroup(key);
+  // s kim ova osoba ide na kavu (ekipe u kojima je)
+  const crews = group ? [] : knownGroups().filter((g) => membersOf(g).includes(key));
   const st = profileStats(key);
   const entries = st.entries;
   const today = todayISO();
@@ -1748,13 +2125,20 @@ function viewProfile(key) {
     <a class="back" href="#/profile">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>Profil
     </a>
-    <section class="prof-hero pc-${esc(key)}">
+    <section class="prof-hero ${toneOf(key)}">
       <span class="prof-photo">${avatar(key, 'lg')}</span>
       <div>
-        <span class="prof-label">${key === JOINT.key ? 'Zajednički profil' : 'Profil'}</span>
+        <span class="prof-label">${group ? 'Zajednički profil' : 'Profil'}</span>
         <h1>${esc(whoName(key))}</h1>
       </div>
+      ${group ? `<button type="button" class="hero-edit" id="group-edit" aria-label="Uredi zajednički profil"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg></button>` : `<button type="button" class="hero-edit" id="person-edit" aria-label="Uredi osobu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg></button>`}
     </section>
+    ${crews.length ? `
+    <div class="crew-row">
+      <span class="muted small">Na kavi s:</span>
+      ${crews.map((g) => `<a class="chip" href="#/profile/${esc(g)}">${avatar(keyOf(membersOf(g).filter((m) => m !== key)), 'xs')}<span>${esc(joinNames(membersOf(g).filter((m) => m !== key).map(personName)))}</span></a>`).join('')}
+    </div>` : ''}
+    ${group ? '' : `<p class="muted small solo-note">Ovdje su samo kave bez društva. Zajedničke su u profilima ${crews.length ? 'iznad' : 'pod Zajedno'}.</p>`}
 
     <div class="stat-grid">
       <div><b>${st.visitCount}</b><span>posjeta</span></div>
@@ -1771,7 +2155,7 @@ function viewProfile(key) {
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Trošak
       </a>
     </div>
-    <section class="wallet-hero pc-${esc(key)}">
+    <section class="wallet-hero ${toneOf(key)}">
       <span class="wh-label">Danas</span>
       <b class="wh-big">${esc(fmtEur(t.day))}</b>
       <div class="wh-grid">
@@ -1797,7 +2181,7 @@ function viewProfile(key) {
 
     ${top.length ? `
     <section class="cat-card">
-      <h2 class="section-title">Gdje najviše troši${key === JOINT.key ? 'te' : ''}</h2>
+      <h2 class="section-title">Gdje najviše troši${group ? 'te' : ''}</h2>
       <ul class="top-spend short-list ${top.length > 3 ? 'collapsed' : ''}" id="pl-top">
         ${lazyItems('pl-top', top, (r) => `
           <li>
@@ -1841,6 +2225,41 @@ function viewProfile(key) {
         </li>`)}
     </ul>
     ${moreBtn('pl-visits', lastVisits.length)}` : ''}`;
+
+  $('#person-edit')?.addEventListener('click', async () => {
+    const p = personBy(key);
+    const used = state.visits.some((v) => membersOf(whoOf(v)).includes(key)) || state.expenses.some((e) => membersOf(whoOf(e)).includes(key));
+    const inGroup = state.groups.some((g) => membersOf(g.key).includes(key));
+    const res = await personDialog(p, {
+      canDelete: !used && !inGroup,
+      whyNot: used ? 'Osoba s posjetima ili troškovima ne može se obrisati.' : 'Osoba je u zajedničkom profilu, prvo obrišite taj profil.',
+    });
+    if (!res) return;
+    try {
+      if (res.delete) {
+        if (!(await askConfirm(`Obrisati osobu ${p.name}?`, { ok: 'Obriši', danger: true }))) return;
+        await state.db.deletePerson(key);
+        await refresh();
+        toast('Obrisano');
+        location.hash = '#/profile';
+        return;
+      }
+      await state.db.updatePerson(key, res);
+      await refresh();
+      toast('Spremljeno');
+      route({ keepScroll: true });
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  $('#group-edit')?.addEventListener('click', async () => {
+    const res = await groupDialog(key);
+    if (res === null) return;
+    if (res === '') { location.hash = '#/profile'; return; }
+    if (res !== key) location.hash = `#/profile/${res}`;
+    else route({ keepScroll: true });
+  });
 }
 
 function viewExpenseForm({ expenseId, placeId, who }) {
@@ -1851,7 +2270,7 @@ function viewExpenseForm({ expenseId, placeId, who }) {
   }
   let date = editing?.spent_on || todayISO();
   const preset = placeById(editing?.place_id || placeId || '');
-  const startWho = editing ? whoOf(editing) : WHO_KEYS.includes(who) ? who : JOINT.key;
+  const startWho = editing ? whoOf(editing) : validWho(normWho(who)) && who ? normWho(who) : defaultWho();
   const backTo = `#/profile/${startWho}`;
 
   view.innerHTML = `
@@ -1899,6 +2318,7 @@ function viewExpenseForm({ expenseId, placeId, who }) {
     const amount = parseAmount($('#e-amount').value);
     if (amount == null || amount <= 0) { err.textContent = 'Upišite iznos, npr. 3,20'; $('#e-amount').focus(); return; }
     if (Number.isNaN(amount)) { err.textContent = 'Iznos upišite kao broj, npr. 3,20'; $('#e-amount').focus(); return; }
+    if (!getWho()) { err.textContent = 'Odaberite tko je potrošio.'; return; }
     const data = { amount, spent_on: date, note: $('#e-note').value.trim(), place_id: $('#e-place').value || null, who: getWho() };
     try {
       if (editing) await state.db.updateExpense(editing.id, data);

@@ -82,6 +82,45 @@ export function askConfirm(message, { ok = 'Da', cancel = 'Odustani', danger = f
   });
 }
 
+/** Dijalog s jednim poljem za tekst. Vraća Promise<string|null> (null = odustao). */
+export function askText(title, { value = '', ok = 'Spremi', placeholder = '', max = 40, hint = '', extra = '', allowEmpty = false } = {}) {
+  return new Promise((resolve) => {
+    document.querySelector('.dialog-backdrop')?.remove();
+    const wrap = document.createElement('div');
+    wrap.className = 'dialog-backdrop';
+    wrap.innerHTML = `
+      <form class="dialog ask-text" role="dialog" aria-modal="true" aria-labelledby="dlg-title" novalidate>
+        <p id="dlg-title" class="dlg-title">${esc(title)}</p>
+        <input id="dlg-input" maxlength="${max}" autocomplete="off" autocapitalize="words" placeholder="${esc(placeholder)}" value="${esc(value)}">
+        ${hint ? `<p class="muted small">${esc(hint)}</p>` : ''}
+        <p class="form-error" id="dlg-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" class="btn ghost" data-v="0">Odustani</button>
+          <button type="submit" class="btn primary">${esc(ok)}</button>
+        </div>
+        ${extra}
+      </form>`;
+    const input = wrap.querySelector('#dlg-input');
+    const done = (v) => { wrap.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
+    const onKey = (e) => { if (e.key === 'Escape') done(null); };
+    wrap.addEventListener('click', (e) => {
+      if (e.target === wrap || e.target.closest('button[data-v="0"]')) return done(null);
+      const x = e.target.closest('[data-extra]');
+      if (x) done({ extra: x.dataset.extra });
+    });
+    wrap.querySelector('form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const v = input.value.trim().replace(/\s+/g, ' ');
+      if (!v && !allowEmpty) { wrap.querySelector('#dlg-error').textContent = 'Upišite ime.'; input.focus(); return; }
+      done(v);
+    });
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(wrap);
+    input.focus();
+    input.select();
+  });
+}
+
 export function debounce(fn, ms = 150) {
   let t;
   return (...args) => {

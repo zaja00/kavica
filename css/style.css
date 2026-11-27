@@ -1341,3 +1341,173 @@ body.locked main { padding-bottom: 32px; }
 .memo-pdf { margin-top: 24px; gap: 8px; }
 .memo-pdf svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .memo-pdf + .muted { margin-top: 8px; }
+
+/* ---------- osobe i ekipe ---------- */
+/* boje osoba (redom kako su dodane) */
+.pc-c0 { background: radial-gradient(120% 90% at 100% 100%, #7a5c22 0%, transparent 55%), linear-gradient(165deg, #4d3a13 0%, #22180a 100%); }
+.pc-c1 { background: radial-gradient(120% 90% at 100% 100%, #6b7a2c 0%, transparent 55%), linear-gradient(165deg, #3f4d14 0%, #1d2408 100%); }
+.pc-c2 { background: radial-gradient(120% 90% at 100% 100%, #b39a52 0%, transparent 55%), linear-gradient(165deg, #7a5c22 0%, #3b2c0e 100%); }
+.pc-c3 { background: radial-gradient(120% 90% at 100% 100%, #a8603d 0%, transparent 55%), linear-gradient(165deg, #7a3b22 0%, #3a1a0e 100%); }
+.pc-c4 { background: radial-gradient(120% 90% at 100% 100%, #4f7a66 0%, transparent 55%), linear-gradient(165deg, #2f4a3e 0%, #142219 100%); }
+.pc-c5 { background: radial-gradient(120% 90% at 100% 100%, #7d5266 0%, transparent 55%), linear-gradient(165deg, #4a2f3a 0%, #22141b 100%); }
+.pc-group { background: radial-gradient(90% 140% at 100% 100%, #9f8c4d 0%, transparent 60%), linear-gradient(120deg, #43310f 0%, #3a3410 55%, #3f4d14 100%); }
+.wallet-hero[class*="pc-"] { margin-top: 8px; }
+
+.avatar.av-c0 { background: var(--cream); color: var(--brown); }
+.avatar.av-c1 { background: #efe6c8; color: var(--olive); }
+.avatar.av-c2 { background: #c9a94f; color: #fffaf0; }
+.avatar.av-c3 { background: #c46f4b; color: #fffaf0; }
+.avatar.av-c4 { background: #5f8b77; color: #fffaf0; }
+.avatar.av-c5 { background: #94677c; color: #fffaf0; }
+.avatar.av-more { background: var(--gold); color: var(--white); font-family: var(--body-font); font-weight: 800; font-size: 12px; }
+.avatar-pair.lg .avatar.av-more { font-size: 22px; }
+
+/* izbor osoba u obrascu */
+.people-picker { display: flex; flex-wrap: wrap; gap: 8px; }
+.pp-chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-height: 44px; padding: 0 14px 0 8px;
+  border-radius: 999px; border: 1.5px solid var(--line);
+  background: var(--white); color: var(--brown);
+  font: inherit; font-weight: 800; font-size: 15px; cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s;
+}
+.pp-chip .avatar.xs { width: 28px; height: 28px; font-size: 15px; }
+.pp-chip.on { background: var(--brown); border-color: var(--brown); color: var(--cream); }
+.pp-chip.on .avatar { box-shadow: 0 0 0 2px var(--cream); }
+.pp-chip.pp-add { padding: 0 14px; border-style: dashed; color: var(--muted); background: transparent; gap: 4px; }
+.pp-chip.pp-add svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
+.pp-summary { margin: 8px 2px 4px; font-size: 13px; color: var(--muted); min-height: 18px; }
+.pp-summary b { color: var(--brown); }
+.pp-summary.warn { color: var(--danger); font-weight: 700; }
+
+/* filter: osobe */
+.chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-wrap .chip { min-height: 38px; }
+
+/* karta: osobe i ekipe u traci koja se vuče */
+.chip-scroll { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -16px 6px; padding: 2px 16px 4px; scroll-padding: 0 16px; }
+.chip-scroll::-webkit-scrollbar { display: none; }
+.chip-scroll .chip { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; padding: 0 14px 0 6px; }
+.chip-scroll .chip .avatar-pair.xs .avatar, .chip-scroll .chip .avatar.xs { width: 24px; height: 24px; font-size: 13px; }
+.map-who.chip-scroll { display: flex; grid-template-columns: none; background: none; border-radius: 0; }
+.map-who.chip-scroll .avatar, .map-who.chip-scroll .avatar-pair { display: inline-flex; }
+
+/* profil: dodaj osobu, s kim ide na kavu, uredi */
+.prof-card.add-person {
+  align-items: center; justify-content: center; text-align: center; gap: 6px;
+  background: transparent; border: 2px dashed var(--line); color: var(--brown); box-shadow: none;
+  font: inherit; cursor: pointer;
+}
+.prof-card.add-person svg { width: 34px; height: 34px; fill: none; stroke: var(--gold); stroke-width: 2.2; stroke-linecap: round; }
+.prof-card.add-person span { font-weight: 800; font-size: 16px; }
+.prof-card.add-person small { color: var(--muted); font-size: 12px; font-weight: 600; }
+.prof-grid + .section-title, .prof-grid + .muted { margin-top: 14px; }
+.prof-grid + .muted.small { margin-top: 10px; }
+.prof-hero { position: relative; }
+.hero-edit { margin-left: auto; align-self: flex-start; width: 40px; height: 40px; border-radius: 12px; border: 0; background: rgba(255, 255, 255, .12); color: var(--cream); display: grid; place-items: center; cursor: pointer; flex: none; }
+.hero-edit svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+.crew-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -2px 0 12px; }
+.crew-row .chip { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; padding: 0 12px 0 6px; }
+.crew-row .avatar-pair.xs .avatar { width: 22px; height: 22px; font-size: 12px; }
+
+.who-chip.w-group { padding-left: 4px; }
+.memo-group .mg-head h2 { border-left-color: var(--tone, var(--gold)); }
+
+/* dijalog s poljem */
+.ask-text { display: flex; flex-direction: column; gap: 8px; }
+.ask-text .dlg-title { font-weight: 800; font-size: 18px; color: var(--brown); margin: 0 0 4px; }
+.ask-text .dialog-actions { margin-top: 4px; }
+.ask-text .link-btn.danger { color: var(--danger); }
+
+.solo-note { margin: -4px 2px 12px; }
+.crew-row + .solo-note { margin-top: -6px; }
+.ask-text .muted.small { font-size: 13px; line-height: 1.4; margin: 0; }
+
+/* izbor: osobe pa zajednički profili */
+.who-pick { display: flex; flex-direction: column; gap: 6px; }
+.pp-row-label { font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 6px 2px 0; }
+.pp-chip.pp-group .avatar-pair.xs .avatar { width: 26px; height: 26px; font-size: 14px; }
+.pp-chip.pp-group.on { background: var(--olive); border-color: var(--olive); }
+.prof-card.add-group { min-height: 96px; flex-direction: column; }
+.group-dialog .people-picker { margin: 4px 0 6px; }
+.group-dialog label { font-weight: 800; color: var(--brown); font-size: 14px; }
+
+/* ---------- dijalog osobe: ime + boja ---------- */
+.person-dialog .pd-row { display: flex; align-items: center; gap: 12px; }
+.person-dialog .pd-row input { flex: 1; min-width: 0; }
+.person-dialog .avatar.lg { width: 52px; height: 52px; font-size: 26px; }
+.pd-label { font-weight: 800; color: var(--brown); font-size: 14px; margin-top: 4px; }
+.pd-colors { display: flex; gap: 10px; flex-wrap: wrap; }
+.pd-color { width: 38px; height: 38px; border-radius: 50%; border: 3px solid transparent; cursor: pointer; padding: 0; box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
+.pd-color.on { border-color: var(--brown); box-shadow: 0 0 0 2px var(--white) inset; }
+.pd-color.av-c0 { background: #4d3a13; }
+.pd-color.av-c1 { background: #3f4d14; }
+.pd-color.av-c2 { background: #9a7a2e; }
+.pd-color.av-c3 { background: #9a4a2a; }
+.pd-color.av-c4 { background: #2f5a48; }
+.pd-color.av-c5 { background: #5e3a4a; }
+.pd-color.on { box-shadow: 0 0 0 3px var(--white) inset; border-color: var(--gold); }
+/* dobrodošlica kad još nema osoba */
+.welcome-card { text-align: center; background: var(--white); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px 18px; margin-bottom: 18px; }
+.welcome-card img { display: block; margin: 0 auto 8px; }
+.welcome-card h2 { font-size: 20px; font-weight: 800; color: var(--brown); margin: 0 0 6px; }
+.welcome-card p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.45; }
+.prof-card.add-group[disabled] { opacity: .55; cursor: default; }
+#demo-empty { margin-top: 18px; font-size: 13px; }
+.groups-empty { grid-column: 1 / -1; margin: 0 2px; }
+
+/* zaglavlje profila: olovka uvijek gore desno, dugo ime se lomi */
+.prof-hero:has(.hero-edit) { padding-right: 60px; }
+.prof-hero > div { min-width: 0; flex: 1; }
+.prof-hero h1 { overflow-wrap: anywhere; }
+.prof-hero .hero-edit { position: absolute; top: 12px; right: 12px; margin: 0; }
+.prof-hero .avatar-pair.lg .avatar { width: 58px; height: 58px; font-size: 30px; }
+.prof-hero .avatar-pair.lg .avatar:nth-child(n+3) { margin-left: -20px; }
+
+/* ---------- karta Dalmacije (sjeverna, srednja, južna) ---------- */
+.dal-wrap { margin: 4px -6px 6px; }
+.dal-map { max-height: 62vh; margin: 0 auto; }
+.dal-map .region { stroke: var(--white); stroke-width: 3; stroke-linejoin: round; cursor: pointer; transition: opacity .15s; }
+.region-tag { cursor: pointer; }
+.region-tag rect { fill: var(--white); stroke: var(--line); stroke-width: 3; filter: drop-shadow(0 5px 10px rgba(67, 49, 15, .22)); }
+.region-tag text { text-anchor: middle; font-family: var(--body-font); font-weight: 800; font-size: 40px; fill: var(--brown); }
+.region-tag .rt-n { font-size: 29px; font-weight: 700; fill: var(--muted); }
+.region-list { display: flex; flex-direction: column; margin-top: 12px; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+.region-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 14px; min-height: 58px; background: var(--white); border: 0; font: inherit; text-align: left; color: inherit; cursor: pointer; }
+.region-row + .region-row { border-top: 1px solid var(--line); }
+.region-row i { width: 16px; height: 16px; border-radius: 5px; }
+.region-row i.lv0 { background: #e9e1cb; } .region-row i.lv1 { background: #cbd59f; } .region-row i.lv2 { background: #9caf5e; } .region-row i.lv3 { background: #6b8530; } .region-row i.lv4 { background: #3f4d14; }
+.rr-name { display: flex; flex-direction: column; min-width: 0; }
+.rr-name b { color: var(--brown); }
+.rr-name small, .rr-n small { font-size: 12px; color: var(--muted); }
+.rr-n { display: flex; flex-direction: column; align-items: flex-end; }
+.rr-n b { font-size: 18px; color: var(--brown); font-variant-numeric: tabular-nums; }
+.rl-head { background: var(--cream-2); color: var(--brown); font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; padding: 8px 14px; }
+.region-list .rl-head + .region-row { border-top: 0; }
+.region-row + .rl-head { border-top: 1px solid var(--line); }
+
+/* ---------- karta: filter "čija karta" ---------- */
+.map-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.map-top .page-title { margin-bottom: 0; }
+.map-filter-btn { flex: none; }
+.map-who-now {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  margin: 12px 0 12px; padding: 8px 14px 8px 10px; min-height: 52px;
+  background: var(--white); border: 1px solid var(--line); border-radius: 16px;
+  font: inherit; color: inherit; text-align: left; cursor: pointer;
+}
+.map-who-now .avatar.xs, .map-who-now .avatar-pair.xs .avatar { width: 30px; height: 30px; font-size: 15px; }
+.map-who-now > span:not(.avatar):not(.avatar-pair) { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.map-who-now small { font-size: 12px; color: var(--muted); font-weight: 700; }
+.map-who-now b { color: var(--brown); font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-who-now em { font-style: normal; font-weight: 800; font-size: 13px; color: var(--olive); flex: none; }
+.who-sheet { max-height: 80dvh; overflow: auto; }
+.who-rows { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+.who-row { display: flex; align-items: center; gap: 12px; min-height: 54px; padding: 8px 14px; background: var(--white); border: 0; font: inherit; font-weight: 800; color: var(--brown); text-align: left; cursor: pointer; }
+.who-row + .who-row { border-top: 1px solid var(--line); }
+.who-row > span:not(.avatar):not(.avatar-pair) { flex: 1; min-width: 0; }
+.who-row .avatar.xs, .who-row .avatar-pair.xs .avatar { width: 30px; height: 30px; font-size: 15px; }
+.who-row .tick { width: 22px; height: 22px; fill: none; stroke: var(--olive); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; visibility: hidden; }
+.who-row.on { background: #f7f3e8; }
+.who-row.on .tick { visibility: visible; }

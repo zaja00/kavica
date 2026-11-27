@@ -5,8 +5,9 @@ Naš dnevnik kafića: zajedno ocijenimo kavu, ambijent, uslugu i ostalo, označi
 Ti i ona vidite isto na oba mobitela, a promjene se pojave za par sekundi.
 
 Uz to: **lista želja** (kafići koje želite posjetiti, poredani 1, 2, 3…), **novčanik** (koliko je
-potrošeno danas, ovaj tjedan, mjesec i godinu), **profili** Žaja · Marijana · Zajednički
-(tko je bio na kavi), **karta Hrvatske po županijama** i **Uspomene** (pregled svakog mjeseca
+potrošeno danas, ovaj tjedan, mjesec i godinu), **osobe i zajednički profili**
+koje sami dodajete u aplikaciji (tko je bio na kavi), **karta Dalmacije** u šest dijelova (obala i
+otoci sjeverne, srednje i južne Dalmacije) i **Uspomene** (pregled svakog mjeseca
 koji se može preuzeti kao PDF).
 
 **Sve je besplatno, bez kartice:**
@@ -175,6 +176,7 @@ js/ui.js                zvjezdice, obavijesti, dijalozi
 js/money.js             novčanik (zbrojevi po danu, tjednu, mjesecu, godini)
 js/counties.js          gradovi i županije (prijedlozi gradova, karta)
 js/hrmap.js             obrisi županija (Natural Earth, javno vlasništvo)
+js/dalmacija.js         karta Dalmacije: obala i otoci (Natural Earth 1:10m)
 js/memories.js          Uspomene: pregled mjeseca
 js/pdf.js               Uspomene -> PDF
 js/vendor/              jsPDF (izrada PDF-a, MIT licenca)

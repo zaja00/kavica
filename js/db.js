@@ -48,8 +48,19 @@ const cleanStr = (v, max) => {
 };
 /** Iznos u eurima: broj s 2 decimale ili null. */
 const cleanAmount = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v * 100) / 100 : null);
-/** "tko je bio": samo mala slova (ključ iz config.js), inače "zajedno". */
-const cleanWho = (v) => (typeof v === 'string' && /^[a-z]{1,20}$/.test(v) ? v : 'zajedno');
+/** "tko je bio": ključ osobe ('zaja') ili zajedničkog profila ('marijana+zaja'). */
+const WHO_RE = /^[a-z]{1,20}(\+[a-z]{1,20})*$/;
+function cleanWho(v) {
+  if (typeof v === 'string' && WHO_RE.test(v)) return v;
+  throw new Error('Odaberite tko je bio.');
+}
+/** "Ana-Marija Šimić" -> "anamarijasimic" (ključ osobe: samo mala slova) */
+export function personKey(name) {
+  const map = { č: 'c', ć: 'c', đ: 'd', š: 's', ž: 'z' };
+  return String(name).toLowerCase().replace(/[čćđšž]/g, (c) => map[c])
+    .normalize('NFD').replace(/[^a-z]/g, '').slice(0, 18) || 'osoba';
+}
+const groupKey = (members) => [...new Set(members)].sort().join('+');
 
 /** Stupci za posjet. */
 export function visitRow(v) {
@@ -91,7 +102,7 @@ export function friendlyError(error) {
   if (/row-level security|permission denied|42501/i.test(msg)) {
     return 'Baza nije dopustila promjenu. Provjeri je li pokrenut supabase/schema.sql.';
   }
-  if (/does not exist|relation|schema cache|PGRST/i.test(msg)) {
+  if (/does not exist|schema cache|PGRST2|42P01/i.test(msg)) {
     return 'Tablice u bazi ne postoje ili su stare. Pokreni supabase/schema.sql u Supabaseu.';
   }
   return msg || 'Nešto je pošlo po zlu.';
@@ -148,7 +159,7 @@ async function createSupabaseDb() {
           if (!data || data.length < PAGE) return rows;
         }
       };
-      const [places, visits, wishes, expenses] = await Promise.all([
+      const [places, visits, wishes, expenses, people, groups] = await Promise.all([
         readAll(() => sb.from('places').select('*').order('name').order('id')),
         readAll(() => sb.from('visits').select('*')
           .order('visit_date', { ascending: false })
@@ -159,10 +170,12 @@ async function createSupabaseDb() {
           .order('spent_on', { ascending: false })
           .order('created_at', { ascending: false })
           .order('id')),
+        readAll(() => sb.from('people').select('*').order('created_at').order('key')),
+        readAll(() => sb.from('groups').select('*').order('created_at').order('key')),
       ]);
       // iznosi iz baze dođu kao broj; za svaki slučaj pretvori i tekst u broj
       const num = (r) => { if (r.amount != null) r.amount = Number(r.amount); return r; };
-      return { places, visits: visits.map(num), wishes, expenses: expenses.map(num) };
+      return { places, visits: visits.map(num), wishes, expenses: expenses.map(num), people, groups };
     },
 
     /**
@@ -177,6 +190,8 @@ async function createSupabaseDb() {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'visits' }, () => cb())
         .on('postgres_changes', { event: '*', schema: 'public', table: 'wishes' }, () => cb())
         .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, () => cb())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'people' }, () => cb())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'groups' }, () => cb())
         .subscribe();
       const timer = setInterval(() => {
         if (!document.hidden) cb();
@@ -257,6 +272,60 @@ async function createSupabaseDb() {
       const results = await Promise.all(ids.map((id, i) =>
         sb.from('wishes').update({ position: i + 1 }).eq('id', id)));
       for (const r of results) fail(r.error);
+    },
+
+    // ---- osobe ----
+    async createPerson({ name, color }) {
+      const clean = String(name || '').trim().slice(0, 40);
+      if (!clean) throw new Error('Upišite ime.');
+      const base = personKey(clean);
+      // ključ mora biti jedinstven: ana, anab, anac…
+      for (let i = 0; i < 26; i++) {
+        const key = i ? base + 'abcdefghijklmnopqrstuvwxyz'[i] : base;
+        const { data, error } = await sb.from('people')
+          .insert({ key, name: clean, color: Number.isInteger(color) ? color : 0 })
+          .select().single();
+        if (!error) return data;
+        if (error.code !== '23505') fail(error); // 23505 = ključ već postoji, probaj sljedeći
+      }
+      throw new Error('Nije uspjelo dodati osobu. Pokušajte drugo ime.');
+    },
+    async updatePerson(key, { name, color }) {
+      const patch = {};
+      if (name) patch.name = String(name).trim().slice(0, 40);
+      if (Number.isInteger(color)) patch.color = color;
+      const { error } = await sb.from('people').update(patch).eq('key', key);
+      fail(error);
+    },
+    async deletePerson(key) {
+      // baza sama odbija brisanje osobe koja ima kave ili je u zajedničkom profilu
+      const { error } = await sb.from('people').delete().eq('key', key);
+      fail(error);
+    },
+
+    // ---- zajednički profili ----
+    async createGroup({ members, name }) {
+      const key = groupKey(members);
+      if (!key.includes('+')) throw new Error('Odaberite barem dvije osobe.');
+      const { data, error } = await sb.from('groups')
+        .insert({ key, name: name ? String(name).trim().slice(0, 40) : null })
+        .select().single();
+      if (error?.code === '23505') throw new Error('Taj zajednički profil već postoji.');
+      fail(error);
+      return data;
+    },
+    /** ime i/ili osobe; posjeti i troškovi idu s profilom (u bazi, u jednom koraku) */
+    async updateGroup(key, { name, members }) {
+      const newKey = members ? groupKey(members) : key;
+      if (!newKey.includes('+')) throw new Error('Odaberite barem dvije osobe.');
+      const { error } = await sb.rpc('kavica_group_update', {
+        old_key: key, new_key: newKey, new_name: name ? String(name).trim().slice(0, 40) : null,
+      });
+      fail(error);
+    },
+    async deleteGroup(key) {
+      const { error } = await sb.from('groups').delete().eq('key', key);
+      fail(error);
     },
 
     // ---- troškovi ----
