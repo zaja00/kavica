@@ -187,13 +187,15 @@ export async function monthPdf(month, o) {
       font('bold', 10.5); const nameLines = fit(it.name, NAME_W);
       const detail = [it.city, ...o.categories.filter((c) => it.ratings[c.key]).map((c) => `${c.label} ${it.ratings[c.key]}`)].filter(Boolean).join(' · ');
       font('normal', 8); const detailLines = detail ? fit(detail, NAME_W) : [];
-      const h = 4 + nameLines.length * 4.6 + detailLines.length * 3.6 + 2;
+      const noteLines = it.note ? fit(`„${it.note}“`, NAME_W) : [];
+      const h = 4 + nameLines.length * 4.6 + (detailLines.length + noteLines.length) * 3.6 + 2;
       ensure(h);
       if (idx % 2 === 0) { fill(C.cream); doc.rect(M, y, W - 2 * M, h, 'F'); }
       const top = y + 5.2;
       font('normal', 9.5, C.muted); text(o.shortDate(it.date), COL_DATE, top);
       font('bold', 10.5, C.ink); doc.text(nameLines, COL_NAME, top);
       if (detailLines.length) { font('normal', 8, C.muted); doc.text(detailLines, COL_NAME, top + nameLines.length * 4.6 - 0.6); }
+      if (noteLines.length) { font('normal', 8, C.olive); doc.text(noteLines, COL_NAME, top + nameLines.length * 4.6 - 0.6 + detailLines.length * 3.6); }
       font('bold', 10.5, C.brown); text(o.fmtScore(it.score), COL_SCORE, top, { align: 'right' });
       font('normal', 9.5, C.ink); text(it.amount ? o.fmtEur(it.amount) : '–', COL_AMT, top, { align: 'right' });
       y += h;

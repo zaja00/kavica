@@ -7,6 +7,7 @@
 --  Verzija 2: + iznos i "tko je bio" uz posjet, lista želja, troškovi.
 --  Verzija 3: osobe i zajednički profili dodaju se u aplikaciji (ništa
 --  fiksno). Postojeći podaci ostaju; ništa se ne briše.
+--  Verzija 4: komentar uz posjet.
 -- =====================================================================
 
 
@@ -86,6 +87,11 @@ alter table public.visits drop constraint if exists visits_amount_ok;
 alter table public.visits add  constraint visits_amount_ok check (amount is null or amount between 0 and 1000000);
 alter table public.visits drop constraint if exists visits_who_ok;
 alter table public.visits add  constraint visits_who_ok    check (who ~ '^[a-z]{1,20}(\+[a-z]{1,20})*$');
+
+-- verzija 4: komentar uz posjet (neobavezan; postojeći posjeti ga nemaju)
+alter table public.visits add column if not exists note text;
+alter table public.visits drop constraint if exists visits_note_len;
+alter table public.visits add  constraint visits_note_len check (note is null or char_length(note) <= 500);
 
 create index if not exists visits_place_idx on public.visits (place_id);
 create index if not exists visits_date_idx  on public.visits (visit_date desc);

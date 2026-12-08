@@ -69,6 +69,7 @@ export function visitRow(v) {
     ratings: v.ratings || {},
     amount: cleanAmount(v.amount),
     who: cleanWho(v.who),
+    note: cleanStr(v.note, 500),
   };
 }
 /** Stupci za želju. */

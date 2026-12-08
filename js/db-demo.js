@@ -5,7 +5,7 @@
 // =====================================================================
 import { placeRow } from './db.js';
 
-const KEY = 'kavica-demo-v12';
+const KEY = 'kavica-demo-v14';
 const UNLOCK_KEY = 'kavica-demo-unlocked-v2';
 const DEMO_PASSWORD = 'kavica';
 
@@ -35,8 +35,8 @@ function seed() {
   const place = (id, name, city, tags, daysAgo, favorite = false, extra = {}) => ({
     id, ...placeRow({ name, city, tags, ...extra }), favorite, created_at: iso(daysAgo) + 'T09:00:00Z',
   });
-  const visit = (id, placeId, daysAgo, ratings, amount = null, who = 'marijana+zaja') => ({
-    id, place_id: placeId, visit_date: iso(daysAgo), ratings, amount, who, created_at: iso(daysAgo) + 'T10:00:00Z',
+  const visit = (id, placeId, daysAgo, ratings, amount = null, who = 'marijana+zaja', note = null) => ({
+    id, place_id: placeId, visit_date: iso(daysAgo), ratings, amount, who, note, created_at: iso(daysAgo) + 'T10:00:00Z',
   });
   const wish = (id, name, city, note, position) => ({
     id, name, city, note, position, created_at: iso(30) + 'T08:00:00Z',
@@ -72,11 +72,11 @@ function seed() {
       visit('v00', 'p1', 95, { kava: 5, ambijent: 4 }, 6, 'marijana'),
       visit('v000', 'p3', 70, { kava: 4, usluga: 4 }, 7.2, 'zaja'),
       visit('v1', 'p1', 40, { kava: 5, ambijent: 4, usluga: 4, cijena: 4, uredenje: 5 }, 6.4),
-      visit('v2', 'p1', 9, { kava: 5, ambijent: 5, usluga: 5, cijena: 4, uredenje: 5 }, 11.8),
+      visit('v2', 'p1', 9, { kava: 5, ostalo: 5, ambijent: 5, usluga: 5, cijena: 4, uredenje: 5 }, 11.8, 'marijana+zaja', 'Ja kava, ona topla čokolada. Kolač od mrkve je bio savršen, sjeli smo uz prozor.'),
       visit('v3', 'p2', 25, { kava: 3, ambijent: 5, lokacija: 5, cijena: 2 }, 14),
       visit('v4', 'p3', 12, { kava: 4, ambijent: 4, usluga: 3, lokacija: 3 }, 5.6, 'zaja'),
       visit('v5', 'p4', 4, { kava: 4, ambijent: 4, usluga: 5, cijena: 5, uredenje: 3 }, 4.8, 'marijana'),
-      visit('v6', 'p2', 1, { kava: 4, ambijent: 5, lokacija: 5 }, 12.5),
+      visit('v6', 'p2', 1, { ostalo: 4, ambijent: 5, lokacija: 5 }, 12.5, 'marijana+zaja', 'Pivo i Aperol spritz uz zalazak sunca na rivi, Aperol malo preslatki.'),
       visit('v7', 'p5', 120, { kava: 4, ambijent: 5, lokacija: 5 }, 9),
       visit('v8', 'p6', 80, { kava: 5, ambijent: 4, usluga: 4 }, 7.6, 'zaja'),
       visit('v9', 'p6', 30, { kava: 5, ambijent: 5 }, 8.2),
@@ -85,7 +85,7 @@ function seed() {
       visit('v15', 'p9', 50, { kava: 4, ambijent: 5, lokacija: 5 }, 6.8),
       visit('v16', 'p10', 35, { kava: 3, ambijent: 5, lokacija: 5 }, 11, 'zaja'),
       // primjeri s Marijom: Žaja & Marija (zajednički profil) i Marija sama
-      visit('v12', 'p6', 3, { kava: 5, ambijent: 4, usluga: 5 }, 9.4, 'marija+zaja'),
+      visit('v12', 'p6', 3, { kava: 5, ostalo: 4, ambijent: 4, usluga: 5 }, 9.4, 'marija+zaja', 'Marija je pila čaj od đumbira.'),
       visit('v13', 'p4', 6, { kava: 4, ambijent: 5 }, 7, 'marija'),
       visit('v14', 'p2', 20, { kava: 4, ambijent: 5, lokacija: 5 }, 16.5, 'marija+zaja'),
     ],
@@ -200,7 +200,7 @@ export function createDemoDb() {
       const s = load();
       const row = {
         id: uid(), place_id: v.place_id, visit_date: v.visit_date, ratings: v.ratings,
-        amount: v.amount ?? null, who: v.who || '', created_at: new Date().toISOString(),
+        amount: v.amount ?? null, who: v.who || '', note: v.note || null, created_at: new Date().toISOString(),
       };
       s.visits.push(row);
       save(s);
@@ -209,7 +209,7 @@ export function createDemoDb() {
     async updateVisit(id, v) {
       const s = load();
       const row = s.visits.find((x) => x.id === id);
-      if (row) Object.assign(row, { visit_date: v.visit_date, ratings: v.ratings, amount: v.amount ?? null, who: v.who || '' });
+      if (row) Object.assign(row, { visit_date: v.visit_date, ratings: v.ratings, amount: v.amount ?? null, who: v.who || '', note: v.note || null });
       save(s);
     },
     async deleteVisit(visit) {

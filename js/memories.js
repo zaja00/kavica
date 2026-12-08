@@ -87,6 +87,7 @@ export function buildMonth({ ym, places, visits, expenses, whoKeys, whoOf, score
         who: whoOf(v),
         score: scoreOf(v),
         ratings: v.ratings || {},
+        note: v.note || '',
         amount: isNum(v.amount) && v.amount > 0 ? v.amount : null,
       };
     })

@@ -1511,3 +1511,16 @@ body.locked main { padding-bottom: 32px; }
 .who-row .tick { width: 22px; height: 22px; fill: none; stroke: var(--olive); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; visibility: hidden; }
 .who-row.on { background: #f7f3e8; }
 .who-row.on .tick { visibility: visible; }
+
+/* ---------- pića i komentar ---------- */
+.drink-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px; }
+.drink-chips .chip { min-height: 40px; padding: 0 14px; }
+.drink-rates:empty, .drink-rates > [hidden] { display: none; }
+.drink-rates { margin-bottom: 6px; }
+.rate-sub { margin-top: 10px; }
+#f-note { width: 100%; resize: vertical; min-height: 84px; font: inherit; font-size: 16px; line-height: 1.45; padding: 12px 14px; border-radius: 14px; border: 1.5px solid var(--line); background: var(--white); color: var(--ink); }
+#f-note:focus { outline: none; border-color: var(--gold); box-shadow: 0 0 0 3px rgba(159, 140, 77, .2); }
+.v-note { margin: 8px 0 2px; padding: 10px 12px; background: #f7f3e8; border-radius: 12px; font-size: 14px; line-height: 1.45; color: var(--brown); white-space: pre-line; overflow-wrap: anywhere; }
+.v-note::before { content: '„'; }
+.v-note::after { content: '“'; }
+.memo-note { display: block; color: var(--olive) !important; font-style: italic; white-space: normal !important; overflow-wrap: anywhere; }

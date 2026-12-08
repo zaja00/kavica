@@ -24,8 +24,15 @@ export const APP_NAME = 'Kavica';
 // Dodavanje / micanje / preimenovanje kategorije = samo uredi ovaj popis.
 // Ne treba mijenjati bazu. VAŽNO: `key` ne mijenjaj kad već imate ocjene
 // (mijenjaj samo `label`), inače stare ocjene te kategorije nestaju iz prikaza.
+// Pića: kava ili nešto drugo (što točno, upiše se u komentar).
+// Stare ocjene "Kava" ostaju pod 'kava'.
+export const DRINKS = [
+  { key: 'kava',   label: 'Kava',        hint: 'Espresso, s mlijekom, cappuccino…' },
+  { key: 'ostalo', label: 'Nešto drugo', hint: 'Što ste pili, napišite u komentar' },
+]
+
+// Ostale ocjene kafića
 export const CATEGORIES = [
-  { key: 'kava',     label: 'Kava',           hint: 'Okus i kvaliteta' },
   { key: 'ambijent', label: 'Ambijent',       hint: 'Atmosfera, glasnoća, gužva' },
   { key: 'usluga',   label: 'Usluga',         hint: 'Osoblje, brzina' },
   { key: 'cijena',   label: 'Cijena',         hint: 'Odnos cijene i kvalitete' },
