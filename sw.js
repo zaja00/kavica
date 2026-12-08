@@ -5,7 +5,7 @@
 //  fotke uvijek idu direktno na mrežu).
 //  Kad mijenjaš datoteke, povećaj VERSION da se stara spremljena verzija makne.
 // =====================================================================
-const VERSION = 'kavica-v8';
+const VERSION = 'kavica-v9';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

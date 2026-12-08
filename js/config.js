@@ -27,7 +27,7 @@ export const APP_NAME = 'Kavica';
 // Pića: kava ili nešto drugo (što točno, upiše se u komentar).
 // Stare ocjene "Kava" ostaju pod 'kava'.
 export const DRINKS = [
-  { key: 'kava',   label: 'Kava',        hint: 'Espresso, s mlijekom, cappuccino…' },
+  { key: 'kava',   label: 'Kava',        hint: 'Espresso, cappuccino…' },
   { key: 'ostalo', label: 'Nešto drugo', hint: 'Što ste pili, napišite u komentar' },
 ]
 

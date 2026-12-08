@@ -1530,7 +1530,7 @@ function viewVisitForm({ placeId, visitId, wishId }) {
       <p class="hint-line">Ocijenite samo ono što želite. Dodir na istu zvjezdicu briše ocjenu.</p>
 
       <label for="f-note">Komentar <span class="opt">neobavezno</span></label>
-      <textarea id="f-note" rows="3" maxlength="500" placeholder="Npr. što ste pili, kako je bilo, kolač od mrkve je bio savršen…">${esc(editing?.note || '')}</textarea>
+      <textarea id="f-note" rows="3" maxlength="500" placeholder="Npr. što ste pili, kako je bilo…">${esc(editing?.note || '')}</textarea>
 
       <label for="f-amount">Potrošili smo <span class="opt">neobavezno</span></label>
       <div class="money-input">
@@ -1987,25 +1987,26 @@ function viewProfiles() {
       <h2>Tko ide na kavu?</h2>
       <p>Dodajte sebe i ljude s kojima idete na kavu. Svatko dobije svoj profil, a parovi i ekipe mogu imati zajednički.</p>
     </section>`}
-    <h2 class="section-title">Osobe</h2>
+    <div class="sec-head">
+      <h2 class="section-title">Osobe</h2>
+      ${state.people.length ? `<button type="button" class="sec-add" data-add-person aria-label="Dodaj osobu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Dodaj</span></button>` : ''}
+    </div>
     <div class="prof-grid">
       ${state.people.map((p) => profileCard(p.key)).join('')}
+      ${state.people.length ? '' : `
       <button type="button" class="prof-card add-person" data-add-person>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         <span>Dodaj osobu</span>
         <small>prijatelj, prijateljica, obitelj…</small>
-      </button>
+      </button>`}
     </div>
-    <h2 class="section-title">Zajedno</h2>
-    <div class="prof-grid">
-      ${knownGroups().map((k) => profileCard(k, true)).join('')}
-      ${knownGroups().length ? '' : '<p class="muted small groups-empty">Još nema zajedničkih profila. Napravite ga za par ili ekipu koja zajedno prati koliko kava popije i potroši.</p>'}
-      <button type="button" class="prof-card wide add-person add-group" data-add-group ${state.people.length < 2 ? 'disabled' : ''}>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        <span>Novi zajednički profil</span>
-        <small>${state.people.length < 2 ? 'prvo dodajte barem dvije osobe' : 'odaberite tko zajedno prati statistiku'}</small>
-      </button>
+    <div class="sec-head">
+      <h2 class="section-title">Zajedno</h2>
+      ${state.people.length >= 2 ? `<button type="button" class="sec-add" data-add-group aria-label="Novi zajednički profil"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Novi</span></button>` : ''}
     </div>
+    ${knownGroups().length ? `<div class="prof-grid">${knownGroups().map((k) => profileCard(k, true)).join('')}</div>` : `<p class="muted small groups-empty">${state.people.length < 2
+      ? 'Kad dodate barem dvije osobe, ovdje možete napraviti zajednički profil.'
+      : 'Još nema zajedničkih profila. Dodirnite „Novi” gore desno za par ili ekipu koja zajedno prati koliko kava popije i potroši.'}</p>`}
     <section class="cat-card all-sum">
       <h2 class="section-title">Sve skupa</h2>
       <div class="sum-grid">
@@ -2023,14 +2024,14 @@ function viewProfiles() {
     await refresh();
     route();
   });
-  view.querySelector('.add-person:not(.add-group)').addEventListener('click', async () => {
+  view.querySelectorAll('[data-add-person]').forEach((b) => b.addEventListener('click', async () => {
     const p = await addPersonDialog();
     if (p) location.hash = `#/profile/${p.key}`;
-  });
-  view.querySelector('.add-group').addEventListener('click', async () => {
+  }));
+  view.querySelectorAll('[data-add-group]').forEach((b) => b.addEventListener('click', async () => {
     const k = await addGroupDialog();
     if (k) location.hash = `#/profile/${k}`;
-  });
+  }));
 }
 
 // ---------------------------------------------------------------------
